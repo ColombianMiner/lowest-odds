@@ -599,7 +599,24 @@ h1 span{display:block;font-weight:500;font-size:22px;color:var(--muted);letter-s
   border:1px solid var(--rule);border-radius:8px;padding:8px 10px;min-height:38px}
 .controls input[type=search]{width:220px}
 .controls select{max-width:100%}
-#game{max-width:300px}
+.dd{position:relative}
+.dd summary{list-style:none;cursor:pointer;font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--rule);
+  border-radius:8px;padding:8px 30px 8px 10px;min-height:38px;display:flex;align-items:center;white-space:nowrap;position:relative}
+.dd summary::-webkit-details-marker{display:none}
+.dd summary::after{content:"";position:absolute;right:11px;top:50%;width:7px;height:7px;border-right:2px solid var(--muted);
+  border-bottom:2px solid var(--muted);transform:translateY(-70%) rotate(45deg)}
+.dd summary.on{border-color:var(--ink);font-weight:600}
+#gamesdd .panel{min-width:360px}
+.dd .panel{position:absolute;top:calc(100% + 6px);left:0;z-index:20;background:var(--surface);border:1px solid var(--rule);
+  border-radius:10px;padding:8px;min-width:270px;max-width:calc(100vw - 32px);max-height:60vh;overflow:auto;box-shadow:0 10px 28px rgba(0,0,0,.18)}
+.controls .panel label{color:var(--ink);font-size:15px;padding:7px 6px;border-radius:6px;cursor:pointer}
+.controls .panel label:hover{background:var(--row-hover)}
+.panel label input{width:18px;height:18px;accent-color:var(--turf);flex:none}
+.panel label .n{margin-left:auto;color:var(--muted);font-size:13px;padding-left:12px}
+.panel .ph{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:8px 6px 2px}
+.panel .acts{display:flex;gap:8px;padding:2px 2px 6px;border-bottom:1px solid var(--rule);margin-bottom:4px}
+.panel .acts button{font:600 13px Barlow,sans-serif;color:var(--ink);background:transparent;border:1px solid var(--rule);
+  border-radius:999px;padding:5px 12px;cursor:pointer;min-height:32px}
 .controls label{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:14px}
 .controls .group{display:flex;gap:6px;flex-wrap:wrap}
 .chip{font:600 14px Barlow,sans-serif;color:var(--ink);background:var(--surface);border:1px solid var(--rule);
@@ -680,9 +697,9 @@ td.start{white-space:nowrap;color:var(--muted);font-size:14px}
   <div class="controls" role="region" aria-label="Filters">
     <input type="search" id="q" placeholder="Search player" aria-label="Search player">
     <div class="group" id="sports"></div>
-    <select id="game" aria-label="Game"><option value="">All games</option></select>
+    <details class="dd" id="gamesdd"><summary></summary><div class="panel" role="group" aria-label="Games"></div></details>
+    <details class="dd" id="typesdd"><summary></summary><div class="panel" role="group" aria-label="Line type"></div></details>
     <select id="minbooks" aria-label="Books carrying the line"></select>
-    <label><input type="checkbox" id="std"> Standard lines only</label>
     <label><input type="checkbox" id="exact"> Exact matches only</label>
     <select id="sort" aria-label="Sort">
       <option value="odds">Strongest first</option>
@@ -753,9 +770,48 @@ if (sports.length > 1) {
     sportsEl.appendChild(b);
   });
 }
+// multi-pick dropdowns: games, and line type (standard/goblin + stat)
+const selGames = new Set(), selStats = new Set(), selKinds = new Set();
+const countBy = f => rows.reduce((m, r) => (m[f(r)] = (m[f(r)] || 0) + 1, m), {});
 const games = [...new Map(rows.map(r => [r.game, r.t])).entries()].sort((a, b) => a[1] - b[1]);
-const gameSel = document.getElementById('game');
-games.forEach(([g, t]) => { const o = document.createElement('option'); o.value = g; o.textContent = when(t) + '  ' + g; gameSel.appendChild(o); });
+const gameN = countBy(r => r.game), statN = countBy(r => r.market), kindN = countBy(r => r.alt ? 'alt' : 'std');
+const stats = Object.keys(statN).sort((a, b) => statN[b] - statN[a] || a.localeCompare(b));
+const short = g => g.split(' @ ').map(t => t.split(' ').pop()).join(' @ ');
+function opt(set, val, label, n) {
+  return '<label><input type="checkbox" data-v="' + esc(val) + '"' + (set.has(val) ? ' checked' : '') + '>' +
+    esc(label) + '<span class="n">' + n + '</span></label>';
+}
+function wire(dd, sets, label) {
+  const panel = dd.querySelector('.panel'), sum = dd.querySelector('summary');
+  const update = () => { const t = label(); sum.textContent = t[0]; sum.classList.toggle('on', t[1]); };
+  panel.addEventListener('change', e => {
+    const set = sets[e.target.closest('[data-set]').dataset.set], v = e.target.dataset.v;
+    e.target.checked ? set.add(v) : set.delete(v); update(); draw();
+  });
+  panel.querySelector('[data-act=all]').onclick = () => {
+    Object.values(sets).forEach(s => s.clear()); panel.querySelectorAll('input').forEach(i => i.checked = false); update(); draw();
+  };
+  panel.querySelector('[data-act=done]').onclick = () => dd.open = false;
+  update();
+}
+const acts = '<div class="acts"><button type="button" data-act="all">Show all</button><button type="button" data-act="done">Done</button></div>';
+const gamesDD = document.getElementById('gamesdd'), typesDD = document.getElementById('typesdd');
+gamesDD.querySelector('.panel').innerHTML = acts + '<div data-set="g">' +
+  games.map(([g, t]) => opt(selGames, g, when(t) + ' · ' + g, gameN[g])).join('') + '</div>';
+wire(gamesDD, {g: selGames}, () => !selGames.size ? ['All games', false] :
+  selGames.size === 1 ? [short([...selGames][0]), true] : [selGames.size + ' games', true]);
+typesDD.querySelector('.panel').innerHTML = acts +
+  (kindN.alt && kindN.std ? '<div class="ph">Line</div><div data-set="k">' +
+    opt(selKinds, 'std', 'Standard', kindN.std) + opt(selKinds, 'alt', 'Goblin / lower payout', kindN.alt) + '</div>' : '') +
+  '<div class="ph">Stat</div><div data-set="s">' + stats.map(m => opt(selStats, m, m, statN[m])).join('') + '</div>';
+wire(typesDD, {s: selStats, k: selKinds}, () => {
+  const parts = [];
+  if (selKinds.size === 1) parts.push(selKinds.has('std') ? 'Standard' : 'Goblin');
+  if (selStats.size) parts.push(selStats.size <= 2 ? [...selStats].join(', ') : selStats.size + ' stats');
+  return parts.length ? [parts.join(' · '), true] : ['All line types', false];
+});
+document.addEventListener('click', e => [gamesDD, typesDD].forEach(d => { if (d.open && !d.contains(e.target)) d.open = false; }));
+[gamesDD, typesDD].forEach(d => d.addEventListener('toggle', () => { if (d.open) [gamesDD, typesDD].forEach(o => { if (o !== d) o.open = false; }); }));
 const minSel = document.getElementById('minbooks');
 for (let n = 1; n <= D.books.length; n++) {
   const o = document.createElement('option'); o.value = n;
@@ -775,11 +831,11 @@ document.getElementById('notes').innerHTML =
 
 function visible() {
   const q = document.getElementById('q').value.trim().toLowerCase();
-  const g = gameSel.value, mb = +minSel.value || 1;
-  const std = document.getElementById('std').checked, exact = document.getElementById('exact').checked;
+  const mb = +minSel.value || 1, exact = document.getElementById('exact').checked;
   let v = rows.filter(r =>
-    (sport === 'ALL' || r.sport === sport) && (!g || r.game === g) && r.nbooks >= mb &&
-    (!std || !r.alt) && (!exact || !r.est) && (!q || r.player.toLowerCase().includes(q)));
+    (sport === 'ALL' || r.sport === sport) && (!selGames.size || selGames.has(r.game)) && r.nbooks >= mb &&
+    (!selStats.size || selStats.has(r.market)) && (!selKinds.size || selKinds.has(r.alt ? 'alt' : 'std')) &&
+    (!exact || !r.est) && (!q || r.player.toLowerCase().includes(q)));
   const k = document.getElementById('sort').value;
   const by = {
     odds: (a, b) => b.prob - a.prob,
@@ -834,7 +890,7 @@ function draw() {
     empty.innerHTML = '<b>No lines at ' + fmtOdds(D.threshold) + ' or better right now.</b>Books usually tighten closer to game time, so run it again then.';
     empty.hidden = false;
   } else if (!v.length) {
-    empty.innerHTML = '<b>Nothing matches these filters.</b>Clear the search or lower the number of books.';
+    empty.innerHTML = '<b>Nothing matches these filters.</b>Pick more games or line types, clear the search, or lower the number of books.';
     empty.hidden = false;
   } else empty.hidden = true;
 }
@@ -860,7 +916,7 @@ document.getElementById('tb').addEventListener('change', e => {
   drawTray();
 });
 document.getElementById('clear').onclick = () => { picked.clear(); draw(); drawTray(); };
-['q', 'game', 'minbooks', 'std', 'exact', 'sort'].forEach(id => {
+['q', 'minbooks', 'exact', 'sort'].forEach(id => {
   const el = document.getElementById(id);
   el.addEventListener(el.type === 'search' ? 'input' : 'change', draw);
 });
