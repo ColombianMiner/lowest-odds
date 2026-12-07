@@ -266,7 +266,7 @@ def write_index():
     """Home page for the phone: links to each report plus the run log."""
     stamp = RUN["stamp"] or now_et().strftime("%a %b %d at %I:%M %p").replace(" 0", " ")
     links = "".join(
-        f'<a class="rep" href="lowest_odds_{html.escape(app)}.html"><b>{html.escape(app)}</b>'
+        f'<a class="rep" href="lowest_odds_{html.escape(app)}.html?v={int(time.time())}"><b>{html.escape(app)}</b>'
         f'<span>{n} line{"s" if n != 1 else ""} at {cut(k)} or better</span></a>'
         for k, app in DFS_BOOKS.items() for n in [RUN["counts"].get(app)] if n is not None)
     msg = f'<p class="msg">{html.escape(RUN["message"])}</p>' if RUN["message"] else ""
