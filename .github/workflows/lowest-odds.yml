@@ -1,6 +1,9 @@
 name: Lowest odds
 
 on:
+  # every day at about 5:45 pm Eastern (22:45 UTC; GitHub can start it a few minutes late)
+  schedule:
+    - cron: "45 22 * * *"
   # Claude can start a run from chat by updating the .run file
   push:
     branches: [main]
@@ -9,11 +12,11 @@ on:
     inputs:
       sports:
         description: "Sports to scan (nba, nfl, nhl, ncaab... or all)"
-        default: "nba"
+        default: "all"
         required: false
       max_credits:
         description: "Stop if a run would cost more Odds API credits than this"
-        default: "500"
+        default: "800"
         required: false
 
 permissions:
@@ -33,11 +36,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install image maker (for the Top 20 picture)
+        run: pip install --quiet pillow
       - name: Pull odds and build reports
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-          SPORTS: ${{ inputs.sports || 'nba' }}
-          MAX_CREDITS: ${{ inputs.max_credits || '500' }}
+          SPORTS: ${{ inputs.sports || 'all' }}
+          MAX_CREDITS: ${{ inputs.max_credits || '800' }}
           LOWEST_ODDS_OUT: site
         run: python lowest_odds.py
       - uses: actions/configure-pages@v5

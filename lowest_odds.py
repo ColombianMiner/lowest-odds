@@ -35,8 +35,9 @@ APP_THRESHOLD = {           # per-app cutoffs
 SPORTSBOOKS = ["draftkings", "fanduel", "fanatics", "betmgm",
                "williamhill_us", "espnbet", "betrivers", "hardrockbet"]
 REQUIRE_BOTH_BOOKS = False  # True = EVERY book above must carry the line
-HOURS_AHEAD = 30            # only games starting within this many hours
-DEFAULT_SPORTS = ["NBA"]    # what runs when you just press Enter
+DAYS_AHEAD = 1              # games from now through the end of tomorrow (Eastern). 0 = today only
+DEFAULT_SPORTS = ["ALL"]    # what runs when you just press Enter ("ALL" = every sport below in season)
+TOP_N = 20                  # size of the "ready to send" PrizePicks list
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -45,6 +46,12 @@ SPORTS = {                  # Odds API sport key -> short label
     "basketball_wnba": "WNBA",
     "americanfootball_ncaaf": "NCAAF",
     "basketball_ncaab": "NCAAB",
+    "soccer_epl": "EPL",
+    "soccer_spain_la_liga": "La Liga",
+    "soccer_italy_serie_a": "Serie A",
+    "soccer_germany_bundesliga": "Bundesliga",
+    "soccer_france_ligue_one": "Ligue 1",
+    "soccer_usa_mls": "MLS",
 }
 # ===============================================================
 
@@ -269,6 +276,9 @@ def write_index():
         f'<a class="rep" href="lowest_odds_{html.escape(app)}.html?v={int(time.time())}"><b>{html.escape(app)}</b>'
         f'<span>{n} line{"s" if n != 1 else ""} at {cut(k)} or better</span></a>'
         for k, app in DFS_BOOKS.items() for n in [RUN["counts"].get(app)] if n is not None)
+    if RUN.get("top"):
+        links = (f'<a class="rep top" href="top20.html?v={int(time.time())}"><b>Top {RUN["top"]} PrizePicks</b>'
+                 f'<span>Ready-to-send table, lowest odds first</span></a>') + links
     msg = f'<p class="msg">{html.escape(RUN["message"])}</p>' if RUN["message"] else ""
     page = INDEX_TEMPLATE.replace("__STAMP__", html.escape(stamp)).replace("__LINKS__", links).replace("__MSG__", msg)
     with open(os.path.join(OUT, "index.html"), "w", encoding="utf-8") as f:
@@ -289,6 +299,7 @@ h1{font:700 46px/1 "Barlow Condensed",sans-serif;margin:0 0 6px}
   padding:18px 18px;margin-bottom:12px;color:var(--ink);text-decoration:none}
 .rep b{display:block;font:700 30px/1.05 "Barlow Condensed",sans-serif}
 .rep span{color:var(--muted)}
+.rep.top{border-left-color:var(--amber)}
 .msg{background:var(--amber-soft);color:var(--amber);border-radius:10px;padding:12px 14px;font-weight:600}
 .small{margin-top:22px;font-size:14px;color:var(--muted)}
 .small a{color:var(--muted)}
@@ -296,7 +307,7 @@ a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
 <h1>Lowest odds</h1><p class="when">Last run __STAMP__ (Eastern)</p>
 __MSG____LINKS__
-<p class="small">To refresh: GitHub app, this repo, Actions, Lowest odds, Run workflow. Takes about 2 minutes.
+<p class="small">Runs by itself every day at about 5:45 pm Eastern. Ask Claude to "run" for a fresh one anytime.
 <br><a href="lowest_odds_debug.txt">Run log</a> &nbsp; <a href="lowest_odds_all_lines.csv">Every line (CSV)</a></p>
 </main></body></html>"""
 
@@ -318,6 +329,8 @@ def main():
     print("In season: " + ", ".join(SPORTS[s] for s in sports))
     default = ",".join(DEFAULT_SPORTS)
     pick = ask(f"Which sports? (Enter = {default}, 'all' = everything, or type like nba,nfl): ", "SPORTS").lower()
+    if not pick and default.lower() == "all":
+        pick = "all"
     if pick != "all":
         wanted = {w.strip() for w in (pick or default.lower()).split(",")}
         sports = [s for s in sports if SPORTS[s].lower() in wanted]
@@ -325,7 +338,10 @@ def main():
             sys.exit(f"{default if not pick else pick.upper()} has no games listed right now. Stopping.")
 
     now = datetime.now(timezone.utc)
-    cutoff = now + timedelta(hours=HOURS_AHEAD)
+    et_now = now_et()
+    cutoff = (et_now.replace(hour=0, minute=0, second=0, microsecond=0)
+              + timedelta(days=DAYS_AHEAD + 1)).astimezone(timezone.utc)
+    RUN["window"] = "today and tomorrow" if DAYS_AHEAD == 1 else ("today" if DAYS_AHEAD == 0 else f"the next {DAYS_AHEAD + 1} days")
     all_books = ",".join(SPORTSBOOKS + list(DFS_BOOKS))
 
     # 1) find games (free)
@@ -337,7 +353,7 @@ def main():
             if now < t <= cutoff:
                 games.append((s, e, t))
     if not games:
-        sys.exit(f"No games in the next {HOURS_AHEAD} hours.")
+        sys.exit(f"No games {RUN['window']}.")
     print(f"\nFound {len(games)} upcoming games. Checking which props each app has...")
 
     # 2) see which prop markets each book has for each game (1 credit per game)
@@ -367,7 +383,20 @@ def main():
     if CI:
         cap = int(os.environ.get("MAX_CREDITS", "500") or 500)
         if est > cap:
-            sys.exit(f"This run would cost about {est} credits, over your limit of {cap}. Raise the limit or pick fewer sports.")
+            # keep the soonest games that fit; later games wait for the next run
+            plan.sort(key=lambda p: p[2])
+            kept, used = [], 0
+            for p_ in plan:
+                if used + len(p_[3]) > cap:
+                    continue
+                kept.append(p_)
+                used += len(p_[3])
+            skipped = len(plan) - len(kept)
+            plan = kept
+            msg = (f"Credit limit {cap}: priced the {len(kept)} soonest games (about {used} credits) "
+                   f"and skipped {skipped} later ones.")
+            print("  " + msg)
+            RUN["message"] = msg
     elif input("Go ahead? (Enter = yes, n = no): ").strip().lower().startswith("n"):
         sys.exit("Stopped. No odds pulled.")
 
@@ -517,6 +546,9 @@ def main():
             print(f"  {fmt_odds(r['deep']):>6}  {r['player']:<24} {r['side']:<5} "
                   f"{fmt_line(r['line']):<5} {r['market']:<16} {r['sport']}")
 
+    if "prizepicks" in results:
+        write_top(results["prizepicks"], stamp)
+
     print(f"\nCredits left: {credits_left}")
     if CI:
         write_index()
@@ -524,6 +556,180 @@ def main():
     print("Opening reports in your browser...")
     for p in paths:
         webbrowser.open("file://" + p)
+
+
+# ---------- TOP 20 (ready to send) ----------
+US_TEAM_SPORTS = {"NBA", "WNBA", "NFL", "NHL", "MLB"}
+
+
+def short_game(game, sport):
+    if sport not in US_TEAM_SPORTS:
+        return game
+    return " @ ".join(t.split(" ")[-1] for t in game.split(" @ "))
+
+
+def et_time(t):
+    try:
+        from zoneinfo import ZoneInfo
+        t = t.astimezone(ZoneInfo("America/New_York"))
+    except Exception:
+        pass
+    h = t.strftime("%I:%M").lstrip("0")
+    return f'{t.strftime("%a")} {h}{"a" if t.hour < 12 else "p"}'
+
+
+def pick_top(rows, n):
+    """Lowest average odds first, one line per player + stat + side (their safest line)."""
+    best = {}
+    for r in sorted(rows, key=lambda x: x["deep"]):
+        k = (norm_name(r["player"]), r["market"], r["side"])
+        if k not in best:
+            best[k] = r
+    return list(best.values())[:n]
+
+
+def write_top(rows, stamp):
+    top = pick_top(rows, TOP_N)
+    RUN["top"] = len(top)
+    if not top:
+        return
+    items = []
+    for i, r in enumerate(top, 1):
+        items.append({
+            "n": i, "player": r["player"], "side": "MORE" if r["side"] in ("Over", "Yes") else "LESS",
+            "line": fmt_line(r["line"]), "stat": r["market"], "goblin": bool(r["alt"]),
+            "sport": r["sport"], "game": short_game(r["game"], r["sport"]), "when": et_time(r["start"]),
+            "odds": fmt_odds(r["deep"]), "pct": f'{round(r["prob"] * 100)}%',
+        })
+    day = now_et().strftime("%a %b %d").replace(" 0", " ")
+    title = f"Top {len(items)} PrizePicks plays"
+    foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
+    # plain text for pasting into a text, Telegram or Discord
+    lines = [f"{title} ({day})", ""]
+    for it in items:
+        lines.append(f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
+                     f'{" (G)" if it["goblin"] else ""} | {it["game"]} | {it["odds"]} ({it["pct"]})')
+    lines += ["", foot]
+    text = "\n".join(lines)
+    with open(os.path.join(OUT, "top20.txt"), "w", encoding="utf-8") as f:
+        f.write(text + "\n")
+    has_img = draw_top_png(items, title, day, foot, os.path.join(OUT, "top20.png"))
+    page = (TOP_TEMPLATE.replace("__TITLE__", html.escape(title))
+            .replace("__DAY__", html.escape(f"{day} · pulled {stamp} Eastern"))
+            .replace("__SAVE__", f'<a class="btn alt" href="top20.png?v={int(time.time())}" download="top20.png">Save as image</a>' if has_img else "")
+            .replace("__TEXT__", json.dumps(text).replace("</", "<\\/"))
+            .replace("__ROWS__", "".join(
+                f'<tr><td>{it["n"]}</td><td><b>{html.escape(it["player"])}</b><small>{html.escape(it["game"])} · {html.escape(it["when"])}</small></td>'
+                f'<td class="p"><span class="s {it["side"].lower()}">{it["side"]} {html.escape(it["line"])}</span>{" <i>G</i>" if it["goblin"] else ""}<small>{html.escape(it["stat"])}</small></td>'
+                f'<td class="o">{html.escape(it["odds"])}<small>{it["pct"]}</small></td></tr>' for it in items)))
+    with open(os.path.join(OUT, "top20.html"), "w", encoding="utf-8") as f:
+        f.write(page)
+
+
+def draw_top_png(items, title, day, foot, path):
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        print("  (Pillow not installed, so no Top 20 image this time)")
+        return False
+    fd = os.path.join(HERE, "fonts")
+    def font(name, size):
+        try:
+            return ImageFont.truetype(os.path.join(fd, name), size)
+        except OSError:
+            return ImageFont.load_default(size)
+    F_T, F_B = font("BarlowCondensed-Bold.ttf", 64), font("BarlowCondensed-Bold.ttf", 34)
+    F_S, F_R = font("Barlow-SemiBold.ttf", 28), font("Barlow-Regular.ttf", 22)
+    PAPER, SURF, INK, MUTED, RULE = "#F2F4F1", "#FFFFFF", "#13221B", "#5E6E66", "#D9E0DB"
+    TURF, AMBER, AMBER_SOFT = "#1D6B48", "#8F5D00", "#F4EAD3"
+    W, PAD, ROW, HEAD = 1080, 44, 78, 176
+    H = HEAD + ROW * len(items) + 96
+    im = Image.new("RGB", (W, H), PAPER)
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, W, 10], fill=TURF)
+    d.text((PAD, 40), title, font=F_T, fill=INK)
+    d.text((PAD, 112), day, font=F_R, fill=MUTED)
+    d.text((W - PAD, 128), "ODDS   HIT %", font=F_R, fill=MUTED, anchor="rs")
+    y = HEAD
+    d.rounded_rectangle([PAD - 16, y - 6, W - PAD + 16, y + ROW * len(items) + 6], radius=18, fill=SURF, outline=RULE)
+    def fit(txt, f, width):
+        while d.textlength(txt, font=f) > width and len(txt) > 4:
+            txt = txt[:-2].rstrip() + "…" if not txt.endswith("…") else txt[:-2].rstrip() + "…"
+        return txt
+    for i, it in enumerate(items):
+        top = y + i * ROW
+        if i:
+            d.line([PAD, top, W - PAD, top], fill=RULE, width=1)
+        d.text((PAD + 22, top + ROW / 2), str(it["n"]), font=F_B, fill=MUTED, anchor="mm")
+        x = PAD + 58
+        d.text((x, top + 12), fit(it["player"], F_S, 380), font=F_S, fill=INK)
+        d.text((x, top + 46), fit(f'{it["game"]} · {it["when"]}', F_R, 380), font=F_R, fill=MUTED)
+        px = 512
+        pick = f'{it["side"]} {it["line"]}'
+        d.text((px, top + 12), pick, font=F_S, fill=TURF if it["side"] == "MORE" else AMBER)
+        stat = fit(it["stat"], F_R, 250)
+        d.text((px, top + 46), stat, font=F_R, fill=INK)
+        if it["goblin"]:
+            gx = px + d.textlength(pick, font=F_S) + 10
+            d.rounded_rectangle([gx, top + 17, gx + 26, top + 43], radius=6, fill=AMBER_SOFT)
+            d.text((gx + 13, top + 30), "G", font=F_R, fill=AMBER, anchor="mm")
+        d.text((W - PAD - 92, top + ROW / 2), it["odds"], font=F_B, fill=INK, anchor="rm")
+        d.text((W - PAD, top + ROW / 2), it["pct"], font=F_S, fill=TURF, anchor="rm")
+    d.text((PAD, H - 52), foot, font=F_R, fill=MUTED)
+    im.save(path, optimize=True)
+    return True
+
+
+TOP_TEMPLATE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Top 20 PrizePicks</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--paper:#F2F4F1;--surface:#FFFFFF;--ink:#13221B;--muted:#5E6E66;--rule:#D9E0DB;--turf:#1D6B48;--amber:#8F5D00;--amber-soft:#F4EAD3}
+@media (prefers-color-scheme: dark){:root{--paper:#101814;--surface:#16211C;--ink:#E4ECE7;--muted:#93A49B;--rule:#26352E;--turf:#4FBF8A;--amber:#E2B45A;--amber-soft:#3A2F17}}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.4 Barlow,system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:24px 16px 40px}
+a.back{color:var(--muted);text-decoration:none;font-size:15px}
+h1{font:700 40px/1 "Barlow Condensed",sans-serif;margin:10px 0 4px}
+.day{color:var(--muted);margin:0 0 16px}
+.acts{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 16px}
+.btn{font:600 16px Barlow,sans-serif;background:var(--turf);color:#fff;border:0;border-radius:10px;padding:12px 18px;
+  text-decoration:none;cursor:pointer;min-height:46px;display:inline-flex;align-items:center}
+.btn.alt{background:var(--surface);color:var(--ink);border:1px solid var(--rule)}
+img{width:100%;height:auto;border-radius:12px;border:1px solid var(--rule);display:block;margin-bottom:20px}
+table{width:100%;border-collapse:separate;border-spacing:0;background:var(--surface);border:1px solid var(--rule);border-radius:12px;overflow:hidden;font-size:17px}
+td{padding:12px 8px;border-top:1px solid var(--rule);vertical-align:middle}
+tr:first-child td{border-top:0}
+td:first-child{color:var(--muted);width:22px;text-align:right;font-weight:600}
+td b{display:block;line-height:1.2}
+td small{display:block;color:var(--muted);font-size:14px;margin-top:2px}
+td.p{line-height:1.25}
+td.p .s{font-weight:600}
+td.p .s.more{color:var(--turf)} td.p .s.less{color:var(--amber)}
+td.o{font-size:19px}
+.note{color:var(--muted);font-size:14px;margin:10px 2px 16px}
+td i{font-style:normal;font-size:12px;font-weight:600;color:var(--amber);background:var(--amber-soft);border-radius:4px;padding:1px 5px}
+td.o{text-align:right;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+.toast{color:var(--turf);font-weight:600;min-height:22px}
+.btn:focus-visible,a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
+</style></head><body><main>
+<a class="back" href="./">‹ Lowest odds</a>
+<h1>__TITLE__</h1><p class="day">__DAY__</p>
+<table>__ROWS__</table>
+<p class="note">Odds = average of the major sportsbooks. G = goblin line.</p>
+<div class="acts"><button class="btn" id="copy" type="button">Copy as text</button>__SAVE__</div>
+<p class="toast" id="toast" aria-live="polite"></p>
+</main><script>
+const TEXT = __TEXT__;
+document.getElementById('copy').onclick = async () => {
+  const t = document.getElementById('toast');
+  try { await navigator.clipboard.writeText(TEXT); t.textContent = 'Copied. Paste it anywhere.'; }
+  catch (e) {
+    const a = document.createElement('textarea'); a.value = TEXT; document.body.appendChild(a); a.select();
+    try { document.execCommand('copy'); t.textContent = 'Copied. Paste it anywhere.'; } catch (e2) { t.textContent = 'Could not copy on this phone.'; }
+    a.remove();
+  }
+};
+</script></body></html>"""
 
 
 # ---------- HTML ----------
@@ -552,7 +758,7 @@ def build_html(app, rows, stamp, threshold):
         "other": other_app,
         "threshold": threshold,
         "stamp": stamp,
-        "hours": HOURS_AHEAD,
+        "window": RUN.get("window", "today and tomorrow"),
         "books": [BOOK_LABEL.get(b, b) for b in SPORTSBOOKS],
         "bookNames": {BOOK_LABEL.get(b, b): BOOK_NAME.get(b, b) for b in SPORTSBOOKS},
         "rows": data,
@@ -756,7 +962,7 @@ document.getElementById('title').innerHTML = esc(D.app) + ' locks<span>Lines the
 const thrPct = pct(implied(D.threshold));
 document.getElementById('summary').innerHTML = '<b>' + rows.length + ' lines</b> where the average of ' +
   D.books.length + ' sportsbooks is ' + fmtOdds(D.threshold) + ' or better (about ' + thrPct +
-  ' to hit). Games in the next ' + D.hours + ' hours, pulled ' + esc(D.stamp) + '.';
+  ' to hit). Games ' + esc(D.window) + ', pulled ' + esc(D.stamp) + '.';
 
 // controls
 const sports = [...new Set(rows.map(r => r.sport))].sort();
