@@ -1,9 +1,12 @@
 name: Lowest odds
 
 on:
-  # every day at about 5:45 pm Eastern (22:45 UTC; GitHub can start it a few minutes late)
+  # every day at about 5:45 pm Eastern (22:45 UTC). GitHub sometimes skips a scheduled start,
+  # so there are two backup times; a backup does nothing if a run already finished in the last 90 minutes.
   schedule:
     - cron: "45 22 * * *"
+    - cron: "12 23 * * *"
+    - cron: "41 23 * * *"
   # Claude can start a run from chat by updating the .run file
   push:
     branches: [main]
@@ -20,6 +23,7 @@ on:
         required: false
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -31,14 +35,34 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.guard.outputs.skip }}
     steps:
+      - name: Skip a backup start if today's run already happened
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skip=false
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            since=$(date -u -d '90 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
+            n=$(gh api "repos/${{ github.repository }}/actions/runs?status=success&per_page=20" \
+                --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }} and .updated_at > \"$since\")] | length")
+            [ "$n" -gt 0 ] && skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip"
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.skip != 'true'
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != 'true'
         with:
           python-version: "3.12"
       - name: Install image maker (for the Top 20 picture)
+        if: steps.guard.outputs.skip != 'true'
         run: pip install --quiet pillow
       - name: Pull odds and build reports
+        if: steps.guard.outputs.skip != 'true'
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           SPORTS: ${{ inputs.sports || 'all' }}
@@ -46,12 +70,15 @@ jobs:
           LOWEST_ODDS_OUT: site
         run: python lowest_odds.py
       - uses: actions/configure-pages@v5
+        if: steps.guard.outputs.skip != 'true'
       - uses: actions/upload-pages-artifact@v3
+        if: steps.guard.outputs.skip != 'true'
         with:
           path: site
 
   publish:
     needs: build
+    if: needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
