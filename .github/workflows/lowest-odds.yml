@@ -1,12 +1,8 @@
 name: Lowest odds
 
 on:
-  # every day at about 5:45 pm Eastern (22:45 UTC). GitHub sometimes skips a scheduled start,
-  # so there are two backup times; a backup does nothing if a run already finished in the last 90 minutes.
-  schedule:
-    - cron: "45 22 * * *"
-    - cron: "12 23 * * *"
-    - cron: "41 23 * * *"
+  # The daily ~5 pm Eastern run is started by a Claude scheduled task that updates .run
+  # (GitHub's own timer started runs up to 12 hours late, so it's not used).
   # Claude can start a run from chat by updating the .run file
   push:
     branches: [main]

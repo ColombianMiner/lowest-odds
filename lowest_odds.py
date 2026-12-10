@@ -307,7 +307,7 @@ a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
 <h1>Lowest odds</h1><p class="when">Last run __STAMP__ (Eastern)</p>
 __MSG____LINKS__
-<p class="small">Runs by itself every day at about 5:45 pm Eastern. Ask Claude to "run" for a fresh one anytime.
+<p class="small">Updates by itself every day at about 5 pm Eastern. Ask Claude to "run" for a fresh one anytime.
 <br><a href="lowest_odds_debug.txt">Run log</a> &nbsp; <a href="lowest_odds_all_lines.csv">Every line (CSV)</a></p>
 </main></body></html>"""
 
