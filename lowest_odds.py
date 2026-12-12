@@ -616,8 +616,10 @@ def write_top(rows, stamp):
     with open(os.path.join(OUT, "top20.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
     has_img = draw_top_png(items[:IMG_N], f"Top {min(IMG_N, len(items))} PrizePicks plays", day, foot, os.path.join(OUT, "top20.png"))
+    with open(os.path.join(OUT, "top.json"), "w", encoding="utf-8") as f:
+        json.dump({"day": day, "items": items}, f)
     if CI:
-        send_telegram(head, rows_txt, foot)
+        send_telegram(items, day)
     page = (TOP_TEMPLATE.replace("__TITLE__", html.escape(title))
             .replace("__DAY__", html.escape(f"{day} · pulled {stamp} Eastern"))
             .replace("__SAVE__", f'<a class="btn alt" href="top20.png?v={int(time.time())}" download="top20.png">Save as image</a>' if has_img else "")
@@ -655,12 +657,51 @@ def tg_call(token, method, data=None):
     return json.loads(fetch_retry(urllib.request.Request(url, data=body)))
 
 
-def send_telegram(head, rows_txt, foot):
+SPORT_ICON = {"NBA": "🏀", "WNBA": "🏀", "NCAAB": "🏀", "NFL": "🏈", "NCAAF": "🏈", "NHL": "🏒", "MLB": "⚾"}
+STAT_SHORT = {"Points": "Pts", "Rebounds": "Reb", "Assists": "Ast", "Threes": "3PM", "Blocks": "Blk", "Steals": "Stl",
+              "Turnovers": "TO", "Passing Yards": "Pass Yds", "Rushing Yards": "Rush Yds", "Receiving Yards": "Rec Yds",
+              "Receptions": "Rec", "Shots on Goal": "SOG", "Shots on Target": "Shots on Tgt"}
+
+
+def tg_messages(items, day):
+    """Clean Telegram posts: a header, then two short lines per pick, split to fit Telegram's size limit."""
+    esc = html.escape
+    cut = fmt_odds(APP_THRESHOLD.get("prizepicks", THRESHOLD))
+    head = (f"<b>PrizePicks · top {len(items)}</b>\n"
+            f"{esc(day)} · every pick {esc(cut)} or better\n"
+            f"<i>Lowest odds first. Games from now through tomorrow night.</i>")
+    blocks = []
+    for it in items:
+        icon = SPORT_ICON.get(it["sport"], "⚽")
+        stat = STAT_SHORT.get(it["stat"], it["stat"])
+        side = "More" if it["side"] == "MORE" else "Less"
+        blocks.append(f'<b>{it["n"]}. {esc(it["player"])}</b>  {side} {esc(it["line"])} {esc(stat)}'
+                      f'{"  🟢 goblin" if it["goblin"] else ""}\n'
+                      f'      <code>{esc(it["odds"])}</code> · {esc(it["pct"])} · {icon} {esc(it["game"])} {esc(it["when"])}')
+    foot = (f'<i>Odds = average of {len(SPORTSBOOKS)} major sportsbooks.</i>\n'
+            f'<a href="{PAGE_URL}?v={int(time.time())}">Open the full list</a>')
+    msgs, cur = [], head
+    for b in blocks:
+        if len(cur) + len(b) + 2 > 3800:
+            msgs.append(cur)
+            cur = b
+        else:
+            cur += "\n\n" + b
+    if len(cur) + len(foot) + 2 > 3800:
+        msgs.append(cur)
+        cur = foot
+    else:
+        cur += "\n\n" + foot
+    msgs.append(cur)
+    return msgs
+
+
+def send_telegram(items, day):
     """Post the list to Cam's Telegram channel. Needs the TELEGRAM_BOT_TOKEN secret; the channel id comes from
     TELEGRAM_CHAT_ID, or is found from the bot's recent updates (post anything in the channel first)."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not token:
+    if not token or not items:
         return
     try:
         if not chat:
@@ -682,15 +723,9 @@ def send_telegram(head, rows_txt, foot):
                       f"{'; it has a webhook set, so updates go elsewhere' if hook else ''}.")
                 print("  Telegram: no channel found. Make sure the bot is an admin of the channel, post a new message there, then run again.")
                 return
-        msgs, cur = [], head + "\n"
-        for line in rows_txt + ["", foot, f"Full list: {PAGE_URL}?v={int(time.time())}"]:
-            if len(cur) + len(line) + 1 > 3900:
-                msgs.append(cur.rstrip())
-                cur = ""
-            cur += line + "\n"
-        msgs.append(cur.rstrip())
+        msgs = tg_messages(items, day)
         for m in msgs:
-            r = tg_call(token, "sendMessage", {"chat_id": chat, "text": m, "disable_web_page_preview": "true"})
+            r = tg_call(token, "sendMessage", {"chat_id": chat, "text": m, "parse_mode": "HTML", "disable_web_page_preview": "true"})
             if not r.get("ok"):
                 print(f"  Telegram: send failed ({r.get('description', 'unknown error')}).")
                 return
@@ -1208,21 +1243,31 @@ draw();
 """
 
 
+def parse_top_txt(txt):
+    """Older runs only published the plain-text list; turn it back into items."""
+    lines = txt.splitlines()
+    day = lines[1].split(",")[0] if len(lines) > 1 else ""
+    pat = re.compile(r"^(\d+)\. (.+?) (MORE|LESS) (\S+) (.+?)( \(G\))? \| (.+) (\S+ \S+) \| (\S+) \((\d+%)\)$")
+    items = []
+    for l in lines:
+        m = pat.match(l.strip())
+        if m:
+            n, player, side, line, stat, g, game, when, odds, pct = m.groups()
+            sport = "NHL" if any(w in game for w in ("Rangers", "Bruins", "Oilers", "Leafs")) else ("NBA" if " @ " in game and len(game) < 30 else "NCAAB")
+            items.append({"n": int(n), "player": player, "side": side, "line": line, "stat": stat, "goblin": bool(g),
+                          "sport": sport, "game": game, "when": when, "odds": odds, "pct": pct})
+    return {"day": day, "items": items}
+
+
 def telegram_only():
     """Re-post the latest published list without pulling odds (no credits used)."""
     print("  Telegram: getting the latest published list...")
-    lines = fetch_retry(f"{PAGE_URL.replace('top20.html', 'top20.txt')}?v={int(time.time())}").splitlines()
-    head = "\n".join(lines[:2])
-    body = lines[3:]
-    while body and not body[-1].strip():
-        body.pop()
-    foot = body.pop() if body and body[-1].startswith("Odds =") else ""
-    while body and not body[-1].strip():
-        body.pop()
-    if TOP_N and len(body) > TOP_N:
-        body = body[:TOP_N]
-        head = re.sub(r"\(\d+\)", f"(top {TOP_N})", head, count=1)
-    send_telegram(head, body, foot)
+    try:
+        data = json.loads(fetch_retry(f"{PAGE_URL.replace('top20.html', 'top.json')}?v={int(time.time())}"))
+    except ValueError:
+        data = parse_top_txt(fetch_retry(f"{PAGE_URL.replace('top20.html', 'top20.txt')}?v={int(time.time())}"))
+    items = data["items"][:TOP_N] if TOP_N else data["items"]
+    send_telegram(items, data["day"])
 
 
 if __name__ == "__main__":
