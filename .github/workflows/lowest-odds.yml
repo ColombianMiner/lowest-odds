@@ -1,7 +1,7 @@
 name: Lowest odds
 
 on:
-  # The daily ~5 pm Eastern run is started by a Claude scheduled task that updates .run
+  # The daily ~7:30 pm Eastern run is started by a Claude scheduled task that updates .run
   # (GitHub's own timer started runs up to 12 hours late, so it's not used).
   # Claude can start a run from chat by updating the .run file
   push:
