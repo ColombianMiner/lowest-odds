@@ -37,7 +37,7 @@ SPORTSBOOKS = ["draftkings", "fanduel", "fanatics", "betmgm",
 REQUIRE_BOTH_BOOKS = False  # True = EVERY book above must carry the line
 DAYS_AHEAD = 1              # games from now through the end of tomorrow (Eastern). 0 = today only
 DEFAULT_SPORTS = ["ALL"]    # what runs when you just press Enter ("ALL" = every sport below in season)
-TOP_N = None                # PrizePicks list size (None = every line at the cutoff or better)
+TOP_N = 50                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
 IMG_N = 20                  # rows in the shareable image
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
@@ -605,7 +605,8 @@ def write_top(rows, stamp):
             "odds": fmt_odds(r["deep"]), "pct": f'{round(r["prob"] * 100)}%',
         })
     day = now_et().strftime("%a %b %d").replace(" 0", " ")
-    title = f"PrizePicks {fmt_odds(APP_THRESHOLD.get('prizepicks', THRESHOLD))} or better ({len(items)})"
+    title = (f"PrizePicks {fmt_odds(APP_THRESHOLD.get('prizepicks', THRESHOLD))} or better "
+             f"({'top ' + str(len(items)) if TOP_N and len(items) == TOP_N else len(items)})")
     foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
     # plain text for pasting into a text, Telegram or Discord
     rows_txt = [f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
@@ -632,11 +633,26 @@ def write_top(rows, stamp):
 PAGE_URL = "https://colombianminer.github.io/lowest-odds/top20.html"
 
 
+def fetch_retry(req, tries=4):
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=30, context=SSL_CTX) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            if e.code < 500 and e.code != 429:
+                return e.read().decode()
+            if i == tries - 1:
+                raise
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
+            if i == tries - 1:
+                raise
+        time.sleep(3 * (i + 1))
+
+
 def tg_call(token, method, data=None):
     url = f"https://api.telegram.org/bot{token}/{method}"
     body = urllib.parse.urlencode(data).encode() if data else None
-    with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=30, context=SSL_CTX) as r:
-        return json.loads(r.read().decode())
+    return json.loads(fetch_retry(urllib.request.Request(url, data=body)))
 
 
 def send_telegram(head, rows_txt, foot):
@@ -1194,8 +1210,8 @@ draw();
 
 def telegram_only():
     """Re-post the latest published list without pulling odds (no credits used)."""
-    with urllib.request.urlopen(f"{PAGE_URL.replace('top20.html', 'top20.txt')}?v={int(time.time())}", timeout=30, context=SSL_CTX) as r:
-        lines = r.read().decode().splitlines()
+    print("  Telegram: getting the latest published list...")
+    lines = fetch_retry(f"{PAGE_URL.replace('top20.html', 'top20.txt')}?v={int(time.time())}").splitlines()
     head = "\n".join(lines[:2])
     body = lines[3:]
     while body and not body[-1].strip():
@@ -1203,6 +1219,9 @@ def telegram_only():
     foot = body.pop() if body and body[-1].startswith("Odds =") else ""
     while body and not body[-1].strip():
         body.pop()
+    if TOP_N and len(body) > TOP_N:
+        body = body[:TOP_N]
+        head = re.sub(r"\(\d+\)", f"(top {TOP_N})", head, count=1)
     send_telegram(head, body, foot)
 
 
