@@ -14,8 +14,8 @@ on:
         default: "all"
         required: false
       max_credits:
-        description: "Stop if a run would cost more Odds API credits than this"
-        default: "800"
+        description: "Most Odds API credits one run may use (soonest games first)"
+        default: "100"
         required: false
 
 permissions:
@@ -64,7 +64,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || '-1005931692774' }}
           SPORTS: ${{ inputs.sports || 'all' }}
-          MAX_CREDITS: ${{ inputs.max_credits || '800' }}
+          MAX_CREDITS: ${{ inputs.max_credits || '100' }}
           LOWEST_ODDS_OUT: site
         run: python lowest_odds.py
       - uses: actions/configure-pages@v5

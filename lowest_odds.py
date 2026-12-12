@@ -358,8 +358,15 @@ def main():
     print(f"\nFound {len(games)} upcoming games. Checking which props each app has...")
 
     # 2) see which prop markets each book has for each game (1 credit per game)
-    plan = []
+    #    On GitHub the whole run (these checks + the odds) stays under MAX_CREDITS: soonest games first.
+    cap = int(os.environ.get("MAX_CREDITS", "100") or 100) if CI else None
+    games.sort(key=lambda g: g[2])
+    plan, checks, planned, unchecked = [], 0, 0, 0
     for s, e, t in games:
+        if cap is not None and checks + planned + 1 > cap:
+            unchecked += 1
+            continue
+        checks += 1
         info = get(f"/sports/{s}/events/{e['id']}/markets", key, bookmakers=all_books)
         if not info:
             continue
@@ -374,7 +381,15 @@ def main():
         if not shared:
             continue
         mkts = sorted({m for ms in have.values() for m in ms if base_market(m) in shared})
+        if cap is not None and checks + planned + len(mkts) > cap:
+            unchecked += 1
+            continue
+        planned += len(mkts)
         plan.append((s, e, t, mkts))
+    if unchecked:
+        RUN["message"] = (f"Credit limit {cap}: priced the {len(plan)} soonest games with matching props "
+                          f"and skipped {unchecked} later ones.")
+        print("  " + RUN["message"])
 
     if not plan:
         sys.exit(f"No props are shared between {BOOKS_TXT} and {DFS_TXT} right now.")
@@ -382,7 +397,7 @@ def main():
     print(f"\n{len(plan)} games have matching props. Pulling odds will cost about {est} credits.")
     print(f"Credits left on your plan: {credits_left}")
     if CI:
-        cap = int(os.environ.get("MAX_CREDITS", "500") or 500)
+        cap = int(os.environ.get("MAX_CREDITS", "100") or 100) - checks
         if est > cap:
             # keep the soonest games that fit; later games wait for the next run
             plan.sort(key=lambda p: p[2])
