@@ -740,10 +740,14 @@ def send_telegram(items, day, img=None):
                 return
         msgs = tg_messages(items, day)
         if img and os.path.exists(img):
-            cap = f"<b>PrizePicks · top {len(items)}</b> · {html.escape(day)}"
+            # the image is the post; the text list is only a backup if the image can't be sent
+            cap = (f"<b>PrizePicks · top {len(items)}</b> · {html.escape(day)}\n"
+                   f'<a href="{PAGE_URL}?v={int(time.time())}">Full list</a>')
             r = tg_photo(token, chat, img, cap)
-            print("  Telegram: posted the image." if r.get("ok") else f"  Telegram: image failed ({r.get('description', 'unknown error')}).")
-            time.sleep(1)
+            if r.get("ok"):
+                print("  Telegram: posted the image.")
+                return
+            print(f"  Telegram: image failed ({r.get('description', 'unknown error')}), sending the text list instead.")
         for m in msgs:
             r = tg_call(token, "sendMessage", {"chat_id": chat, "text": m, "parse_mode": "HTML", "disable_web_page_preview": "true"})
             if not r.get("ok"):
