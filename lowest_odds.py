@@ -37,7 +37,8 @@ SPORTSBOOKS = ["draftkings", "fanduel", "fanatics", "betmgm",
 REQUIRE_BOTH_BOOKS = False  # True = EVERY book above must carry the line
 DAYS_AHEAD = 1              # games from now through the end of tomorrow (Eastern). 0 = today only
 DEFAULT_SPORTS = ["ALL"]    # what runs when you just press Enter ("ALL" = every sport below in season)
-TOP_N = 20                  # size of the "ready to send" PrizePicks list
+TOP_N = None                # PrizePicks list size (None = every line at the cutoff or better)
+IMG_N = 20                  # rows in the shareable image
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -277,8 +278,8 @@ def write_index():
         f'<span>{n} line{"s" if n != 1 else ""} at {cut(k)} or better</span></a>'
         for k, app in DFS_BOOKS.items() for n in [RUN["counts"].get(app)] if n is not None)
     if RUN.get("top"):
-        links = (f'<a class="rep top" href="top20.html?v={int(time.time())}"><b>Top {RUN["top"]} PrizePicks</b>'
-                 f'<span>Ready-to-send table, lowest odds first</span></a>') + links
+        links = (f'<a class="rep top" href="top20.html?v={int(time.time())}"><b>PrizePicks list ({RUN["top"]})</b>'
+                 f'<span>Every line {fmt_odds(APP_THRESHOLD.get("prizepicks", THRESHOLD))} or better, lowest odds first</span></a>') + links
     msg = f'<p class="msg">{html.escape(RUN["message"])}</p>' if RUN["message"] else ""
     page = INDEX_TEMPLATE.replace("__STAMP__", html.escape(stamp)).replace("__LINKS__", links).replace("__MSG__", msg)
     with open(os.path.join(OUT, "index.html"), "w", encoding="utf-8") as f:
@@ -581,11 +582,13 @@ def et_time(t):
 def pick_top(rows, n):
     """Lowest average odds first, one line per player + stat + side (their safest line)."""
     best = {}
-    for r in sorted(rows, key=lambda x: x["deep"]):
+    now = datetime.now(timezone.utc)
+    for r in sorted((x for x in rows if x["start"] > now), key=lambda x: x["deep"]):
         k = (norm_name(r["player"]), r["market"], r["side"])
         if k not in best:
             best[k] = r
-    return list(best.values())[:n]
+    out = list(best.values())
+    return out if n is None else out[:n]
 
 
 def write_top(rows, stamp):
@@ -602,18 +605,18 @@ def write_top(rows, stamp):
             "odds": fmt_odds(r["deep"]), "pct": f'{round(r["prob"] * 100)}%',
         })
     day = now_et().strftime("%a %b %d").replace(" 0", " ")
-    title = f"Top {len(items)} PrizePicks plays"
+    title = f"PrizePicks {fmt_odds(APP_THRESHOLD.get('prizepicks', THRESHOLD))} or better ({len(items)})"
     foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
     # plain text for pasting into a text, Telegram or Discord
-    lines = [f"{title} ({day})", ""]
-    for it in items:
-        lines.append(f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
-                     f'{" (G)" if it["goblin"] else ""} | {it["game"]} | {it["odds"]} ({it["pct"]})')
-    lines += ["", foot]
-    text = "\n".join(lines)
+    rows_txt = [f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
+                f'{" (G)" if it["goblin"] else ""} | {it["game"]} {it["when"]} | {it["odds"]} ({it["pct"]})' for it in items]
+    head = f"{title}\n{day}, games from now through tomorrow night"
+    text = "\n".join([head, ""] + rows_txt + ["", foot])
     with open(os.path.join(OUT, "top20.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
-    has_img = draw_top_png(items, title, day, foot, os.path.join(OUT, "top20.png"))
+    has_img = draw_top_png(items[:IMG_N], f"Top {min(IMG_N, len(items))} PrizePicks plays", day, foot, os.path.join(OUT, "top20.png"))
+    if CI:
+        send_telegram(head, rows_txt, foot)
     page = (TOP_TEMPLATE.replace("__TITLE__", html.escape(title))
             .replace("__DAY__", html.escape(f"{day} · pulled {stamp} Eastern"))
             .replace("__SAVE__", f'<a class="btn alt" href="top20.png?v={int(time.time())}" download="top20.png">Save as image</a>' if has_img else "")
@@ -624,6 +627,53 @@ def write_top(rows, stamp):
                 f'<td class="o">{html.escape(it["odds"])}<small>{it["pct"]}</small></td></tr>' for it in items)))
     with open(os.path.join(OUT, "top20.html"), "w", encoding="utf-8") as f:
         f.write(page)
+
+
+PAGE_URL = "https://colombianminer.github.io/lowest-odds/top20.html"
+
+
+def tg_call(token, method, data=None):
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    body = urllib.parse.urlencode(data).encode() if data else None
+    with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=30, context=SSL_CTX) as r:
+        return json.loads(r.read().decode())
+
+
+def send_telegram(head, rows_txt, foot):
+    """Post the list to Cam's Telegram channel. Needs the TELEGRAM_BOT_TOKEN secret; the channel id comes from
+    TELEGRAM_CHAT_ID, or is found from the bot's recent updates (post anything in the channel first)."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token:
+        return
+    try:
+        if not chat:
+            ups = tg_call(token, "getUpdates", {"allowed_updates": '["channel_post","my_chat_member"]'}).get("result", [])
+            for u in reversed(ups):
+                c = (u.get("channel_post") or u.get("my_chat_member") or {}).get("chat") or {}
+                if c.get("type") == "channel":
+                    chat = str(c["id"])
+                    print(f"  Telegram: found channel \"{c.get('title', '')}\" (id {chat}).")
+                    break
+        if not chat:
+            print("  Telegram: no channel found. Add the bot to the channel as an admin and post any message there, then run again.")
+            return
+        msgs, cur = [], head + "\n"
+        for line in rows_txt + ["", foot, f"Full list: {PAGE_URL}?v={int(time.time())}"]:
+            if len(cur) + len(line) + 1 > 3900:
+                msgs.append(cur.rstrip())
+                cur = ""
+            cur += line + "\n"
+        msgs.append(cur.rstrip())
+        for m in msgs:
+            r = tg_call(token, "sendMessage", {"chat_id": chat, "text": m, "disable_web_page_preview": "true"})
+            if not r.get("ok"):
+                print(f"  Telegram: send failed ({r.get('description', 'unknown error')}).")
+                return
+            time.sleep(1)
+        print(f"  Telegram: posted the list in {len(msgs)} message(s).")
+    except Exception as e:
+        print(f"  Telegram: could not post ({type(e).__name__}: {str(e).replace(token, '***')[:200]}).")
 
 
 def draw_top_png(items, title, day, foot, path):
@@ -681,7 +731,7 @@ def draw_top_png(items, title, day, foot, path):
 
 
 TOP_TEMPLATE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Top 20 PrizePicks</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>PrizePicks list</title>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@700&display=swap" rel="stylesheet">
 <style>
 :root{--paper:#F2F4F1;--surface:#FFFFFF;--ink:#13221B;--muted:#5E6E66;--rule:#D9E0DB;--turf:#1D6B48;--amber:#8F5D00;--amber-soft:#F4EAD3}
