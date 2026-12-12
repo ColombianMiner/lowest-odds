@@ -648,16 +648,24 @@ def send_telegram(head, rows_txt, foot):
         return
     try:
         if not chat:
-            ups = tg_call(token, "getUpdates", {"allowed_updates": '["channel_post","my_chat_member"]'}).get("result", [])
+            me = tg_call(token, "getMe").get("result", {})
+            hook = tg_call(token, "getWebhookInfo").get("result", {}).get("url")
+            ups = tg_call(token, "getUpdates", {"allowed_updates": '["message","channel_post","edited_channel_post","my_chat_member"]'}).get("result", [])
             for u in reversed(ups):
-                c = (u.get("channel_post") or u.get("my_chat_member") or {}).get("chat") or {}
-                if c.get("type") == "channel":
-                    chat = str(c["id"])
-                    print(f"  Telegram: found channel \"{c.get('title', '')}\" (id {chat}).")
+                for k in ("channel_post", "edited_channel_post", "my_chat_member", "message"):
+                    c = (u.get(k) or {}).get("chat") or {}
+                    if c.get("type") == "channel":
+                        chat = str(c["id"])
+                        print(f"  Telegram: found channel \"{c.get('title', '')}\" (id {chat}).")
+                        break
+                if chat:
                     break
-        if not chat:
-            print("  Telegram: no channel found. Add the bot to the channel as an admin and post any message there, then run again.")
-            return
+            if not chat:
+                kinds = sorted({k for u in ups for k in u if k != "update_id"})
+                print(f"  Telegram: bot @{me.get('username', '?')} sees {len(ups)} recent update(s) {kinds}"
+                      f"{'; it has a webhook set, so updates go elsewhere' if hook else ''}.")
+                print("  Telegram: no channel found. Make sure the bot is an admin of the channel, post a new message there, then run again.")
+                return
         msgs, cur = [], head + "\n"
         for line in rows_txt + ["", foot, f"Full list: {PAGE_URL}?v={int(time.time())}"]:
             if len(cur) + len(line) + 1 > 3900:
@@ -1184,7 +1192,24 @@ draw();
 """
 
 
+def telegram_only():
+    """Re-post the latest published list without pulling odds (no credits used)."""
+    with urllib.request.urlopen(f"{PAGE_URL.replace('top20.html', 'top20.txt')}?v={int(time.time())}", timeout=30, context=SSL_CTX) as r:
+        lines = r.read().decode().splitlines()
+    head = "\n".join(lines[:2])
+    body = lines[3:]
+    while body and not body[-1].strip():
+        body.pop()
+    foot = body.pop() if body and body[-1].startswith("Odds =") else ""
+    while body and not body[-1].strip():
+        body.pop()
+    send_telegram(head, body, foot)
+
+
 if __name__ == "__main__":
+    if "--telegram-only" in sys.argv:
+        telegram_only()
+        sys.exit(0)
     try:
         main()
     except KeyboardInterrupt:

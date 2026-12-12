@@ -1,0 +1,27 @@
+name: Telegram test
+
+# Re-posts the latest PrizePicks list to Telegram without pulling odds (uses no Odds API credits).
+# Claude starts it from chat by updating the .tgtest file.
+on:
+  push:
+    branches: [main]
+    paths: [".tgtest"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Post the latest list
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID }}
+          GITHUB_ACTIONS: "true"
+        run: python lowest_odds.py --telegram-only
