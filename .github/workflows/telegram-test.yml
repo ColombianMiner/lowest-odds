@@ -22,6 +22,6 @@ jobs:
       - name: Post the latest list
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || '-1005931692774' }}
           GITHUB_ACTIONS: "true"
         run: python lowest_odds.py --telegram-only

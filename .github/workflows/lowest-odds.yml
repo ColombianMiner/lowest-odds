@@ -62,7 +62,7 @@ jobs:
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || '-1005931692774' }}
           SPORTS: ${{ inputs.sports || 'all' }}
           MAX_CREDITS: ${{ inputs.max_credits || '800' }}
           LOWEST_ODDS_OUT: site
