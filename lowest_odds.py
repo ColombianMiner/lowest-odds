@@ -37,8 +37,8 @@ SPORTSBOOKS = ["draftkings", "fanduel", "fanatics", "betmgm",
 REQUIRE_BOTH_BOOKS = False  # True = EVERY book above must carry the line
 DAYS_AHEAD = 1              # games from now through the end of tomorrow (Eastern). 0 = today only
 DEFAULT_SPORTS = ["ALL"]    # what runs when you just press Enter ("ALL" = every sport below in season)
-TOP_N = 50                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
-IMG_N = 20                  # rows in the shareable image
+TOP_N = 15                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
+IMG_N = 15                  # rows in the shareable image
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -619,7 +619,7 @@ def write_top(rows, stamp):
     with open(os.path.join(OUT, "top.json"), "w", encoding="utf-8") as f:
         json.dump({"day": day, "items": items}, f)
     if CI:
-        send_telegram(items, day)
+        send_telegram(items, day, os.path.join(OUT, "top20.png") if has_img else None)
     page = (TOP_TEMPLATE.replace("__TITLE__", html.escape(title))
             .replace("__DAY__", html.escape(f"{day} · pulled {stamp} Eastern"))
             .replace("__SAVE__", f'<a class="btn alt" href="top20.png?v={int(time.time())}" download="top20.png">Save as image</a>' if has_img else "")
@@ -696,7 +696,22 @@ def tg_messages(items, day):
     return msgs
 
 
-def send_telegram(items, day):
+def tg_photo(token, chat, path, caption):
+    """sendPhoto needs a file upload (multipart form)."""
+    bnd = "----lo" + str(int(time.time() * 1000))
+    parts = []
+    for k, v in (("chat_id", chat), ("caption", caption), ("parse_mode", "HTML")):
+        parts.append(f'--{bnd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    with open(path, "rb") as f:
+        img = f.read()
+    parts.append(f'--{bnd}\r\nContent-Disposition: form-data; name="photo"; filename="picks.png"\r\nContent-Type: image/png\r\n\r\n'.encode() + img + b"\r\n")
+    parts.append(f"--{bnd}--\r\n".encode())
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendPhoto", data=b"".join(parts),
+                                 headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
+    return json.loads(fetch_retry(req))
+
+
+def send_telegram(items, day, img=None):
     """Post the list to Cam's Telegram channel. Needs the TELEGRAM_BOT_TOKEN secret; the channel id comes from
     TELEGRAM_CHAT_ID, or is found from the bot's recent updates (post anything in the channel first)."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -724,6 +739,11 @@ def send_telegram(items, day):
                 print("  Telegram: no channel found. Make sure the bot is an admin of the channel, post a new message there, then run again.")
                 return
         msgs = tg_messages(items, day)
+        if img and os.path.exists(img):
+            cap = f"<b>PrizePicks · top {len(items)}</b> · {html.escape(day)}"
+            r = tg_photo(token, chat, img, cap)
+            print("  Telegram: posted the image." if r.get("ok") else f"  Telegram: image failed ({r.get('description', 'unknown error')}).")
+            time.sleep(1)
         for m in msgs:
             r = tg_call(token, "sendMessage", {"chat_id": chat, "text": m, "parse_mode": "HTML", "disable_web_page_preview": "true"})
             if not r.get("ok"):
@@ -1267,7 +1287,10 @@ def telegram_only():
     except ValueError:
         data = parse_top_txt(fetch_retry(f"{PAGE_URL.replace('top20.html', 'top20.txt')}?v={int(time.time())}"))
     items = data["items"][:TOP_N] if TOP_N else data["items"]
-    send_telegram(items, data["day"])
+    img = os.path.join(tempfile.gettempdir(), "picks.png")
+    ok = draw_top_png(items[:IMG_N], f"Top {min(IMG_N, len(items))} PrizePicks plays", data["day"],
+                      f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line.", img)
+    send_telegram(items, data["day"], img if ok else None)
 
 
 if __name__ == "__main__":
