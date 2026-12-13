@@ -38,8 +38,10 @@ REQUIRE_BOTH_BOOKS = False  # True = EVERY book above must carry the line
 DAYS_AHEAD = 1              # games from now through the end of tomorrow (Eastern). 0 = today only
 MIN_LEAD_HOURS = 2          # skip games starting sooner than this after the run (time to get the picks in)
 DEFAULT_SPORTS = ["ALL"]    # what runs when you just press Enter ("ALL" = every sport below in season)
-TOP_N = 15                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
-IMG_N = 15                  # rows in the shareable image
+GAMES_N = 5                 # the list = the PER_GAME lowest-odds picks from GAMES_N different games
+PER_GAME = 4
+TOP_N = GAMES_N * PER_GAME                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
+IMG_N = TOP_N                # rows in the shareable image
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -605,7 +607,20 @@ def pick_top(rows, n):
         if k not in best:
             best[k] = r
     out = list(best.values())
-    return out if n is None else out[:n]
+    if not GAMES_N:
+        return out if n is None else out[:n]
+    # group by game; pick the GAMES_N games whose PER_GAME safest picks are strongest, list them by start time
+    by_game = {}
+    for r in out:
+        by_game.setdefault(r["game"], []).append(r)
+    full = [g for g in by_game.values() if len(g) >= PER_GAME]
+    short = [g for g in by_game.values() if len(g) < PER_GAME]
+    score = lambda g: sum(x["prob"] for x in g[:PER_GAME]) / min(len(g), PER_GAME)
+    chosen = sorted(full, key=score, reverse=True)[:GAMES_N]
+    if len(chosen) < GAMES_N:
+        chosen += sorted(short, key=score, reverse=True)[:GAMES_N - len(chosen)]
+    chosen.sort(key=lambda g: g[0]["start"])
+    return [x for g in chosen for x in g[:PER_GAME]]
 
 
 def write_top(rows, stamp):
@@ -622,7 +637,9 @@ def write_top(rows, stamp):
             "odds": fmt_odds(r["deep"]), "pct": f'{round(r["prob"] * 100)}%',
         })
     day = now_et().strftime("%a %b %d").replace(" 0", " ")
-    title = (f"PrizePicks {fmt_odds(APP_THRESHOLD.get('prizepicks', THRESHOLD))} or better "
+    ngames = len({it["game"] for it in items})
+    title = (f"PrizePicks: {PER_GAME} picks from {ngames} games" if GAMES_N else
+             f"PrizePicks {fmt_odds(APP_THRESHOLD.get('prizepicks', THRESHOLD))} or better "
              f"({'top ' + str(len(items)) if TOP_N and len(items) == TOP_N else len(items)})")
     foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
     # plain text for pasting into a text, Telegram or Discord
@@ -632,7 +649,7 @@ def write_top(rows, stamp):
     text = "\n".join([head, ""] + rows_txt + ["", foot])
     with open(os.path.join(OUT, "top20.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
-    has_img = draw_top_png(items[:IMG_N], f"Top {min(IMG_N, len(items))} PrizePicks plays", day, foot, os.path.join(OUT, "top20.png"))
+    has_img = draw_top_png(items[:IMG_N], title, day, foot, os.path.join(OUT, "top20.png"))
     with open(os.path.join(OUT, "top.json"), "w", encoding="utf-8") as f:
         json.dump({"day": day, "items": items}, f)
     if CI:
@@ -684,7 +701,8 @@ def tg_messages(items, day):
     """Clean Telegram posts: a header, then two short lines per pick, split to fit Telegram's size limit."""
     esc = html.escape
     cut = fmt_odds(APP_THRESHOLD.get("prizepicks", THRESHOLD))
-    head = (f"<b>PrizePicks · top {len(items)}</b>\n"
+    ng = len({it["game"] for it in items})
+    head = (f"<b>{f'PrizePicks: {PER_GAME} picks from {ng} games' if GAMES_N else f'PrizePicks · top {len(items)}'}</b>\n"
             f"{esc(day)} · every pick {esc(cut)} or better\n"
             f"<i>Lowest odds first. Games starting {MIN_LEAD_HOURS}+ hours from now through tomorrow night.</i>")
     blocks = []
@@ -758,7 +776,9 @@ def send_telegram(items, day, img=None):
         msgs = tg_messages(items, day)
         if img and os.path.exists(img):
             # the image is the post; the text list is only a backup if the image can't be sent
-            cap = (f"<b>PrizePicks · top {len(items)}</b> · {html.escape(day)}\n"
+            ng = len({it["game"] for it in items})
+            label = f"PrizePicks: {PER_GAME} picks from {ng} games" if GAMES_N else f"PrizePicks · top {len(items)}"
+            cap = (f"<b>{label}</b> · {html.escape(day)}\n"
                    f'<a href="{PAGE_URL}?v={int(time.time())}">Full list</a>')
             r = tg_photo(token, chat, img, cap)
             if r.get("ok"):
@@ -793,7 +813,9 @@ def draw_top_png(items, title, day, foot, path):
     PAPER, SURF, INK, MUTED, RULE = "#F2F4F1", "#FFFFFF", "#13221B", "#5E6E66", "#D9E0DB"
     TURF, AMBER, AMBER_SOFT = "#1D6B48", "#8F5D00", "#F4EAD3"
     W, PAD, ROW, HEAD = 1080, 44, 78, 176
-    H = HEAD + ROW * len(items) + 96
+    GH = 54  # game header height
+    groups = [i for i, it in enumerate(items) if i == 0 or it["game"] != items[i - 1]["game"]] if GAMES_N else []
+    H = HEAD + ROW * len(items) + GH * len(groups) + 96
     im = Image.new("RGB", (W, H), PAPER)
     d = ImageDraw.Draw(im)
     d.rectangle([0, 0, W, 10], fill=TURF)
@@ -801,19 +823,30 @@ def draw_top_png(items, title, day, foot, path):
     d.text((PAD, 112), day, font=F_R, fill=MUTED)
     d.text((W - PAD, 128), "ODDS   HIT %", font=F_R, fill=MUTED, anchor="rs")
     y = HEAD
-    d.rounded_rectangle([PAD - 16, y - 6, W - PAD + 16, y + ROW * len(items) + 6], radius=18, fill=SURF, outline=RULE)
+    d.rounded_rectangle([PAD - 16, y - 6, W - PAD + 16, y + ROW * len(items) + GH * len(groups) + 6], radius=18, fill=SURF, outline=RULE)
     def fit(txt, f, width):
         while d.textlength(txt, font=f) > width and len(txt) > 4:
             txt = txt[:-2].rstrip() + "…" if not txt.endswith("…") else txt[:-2].rstrip() + "…"
         return txt
+    top = y - ROW
     for i, it in enumerate(items):
-        top = y + i * ROW
-        if i:
+        top += ROW
+        if i in groups:
+            if i:
+                d.line([PAD - 16, top, W - PAD + 16, top], fill=RULE, width=2)
+            d.rectangle([PAD - 15, top + 1, W - PAD + 15, top + GH - 1], fill=PAPER)
+            d.text((PAD + 6, top + GH / 2), fit(f'{it["game"]}', F_S, 700), font=F_S, fill=INK, anchor="lm")
+            d.text((W - PAD, top + GH / 2), it["when"], font=F_R, fill=MUTED, anchor="rm")
+            top += GH
+        elif i:
             d.line([PAD, top, W - PAD, top], fill=RULE, width=1)
         d.text((PAD + 22, top + ROW / 2), str(it["n"]), font=F_B, fill=MUTED, anchor="mm")
         x = PAD + 58
-        d.text((x, top + 12), fit(it["player"], F_S, 380), font=F_S, fill=INK)
-        d.text((x, top + 46), fit(f'{it["game"]} · {it["when"]}', F_R, 380), font=F_R, fill=MUTED)
+        if groups:
+            d.text((x, top + ROW / 2), fit(it["player"], F_S, 380), font=F_S, fill=INK, anchor="lm")
+        else:
+            d.text((x, top + 12), fit(it["player"], F_S, 380), font=F_S, fill=INK)
+            d.text((x, top + 46), fit(f'{it["game"]} · {it["when"]}', F_R, 380), font=F_R, fill=MUTED)
         px = 512
         pick = f'{it["side"]} {it["line"]}'
         d.text((px, top + 12), pick, font=F_S, fill=TURF if it["side"] == "MORE" else AMBER)
