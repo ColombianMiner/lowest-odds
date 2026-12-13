@@ -36,6 +36,7 @@ SPORTSBOOKS = ["draftkings", "fanduel", "fanatics", "betmgm",
                "williamhill_us", "espnbet", "betrivers", "hardrockbet"]
 REQUIRE_BOTH_BOOKS = False  # True = EVERY book above must carry the line
 DAYS_AHEAD = 1              # games from now through the end of tomorrow (Eastern). 0 = today only
+MIN_LEAD_HOURS = 2          # skip games starting sooner than this after the run (time to get the picks in)
 DEFAULT_SPORTS = ["ALL"]    # what runs when you just press Enter ("ALL" = every sport below in season)
 TOP_N = 15                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
 IMG_N = 15                  # rows in the shareable image
@@ -351,7 +352,7 @@ def main():
         evs = get(f"/sports/{s}/events", key) or []
         for e in evs:
             t = datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00"))
-            if now < t <= cutoff:
+            if now + timedelta(hours=MIN_LEAD_HOURS) <= t <= cutoff:
                 games.append((s, e, t))
     if not games:
         sys.exit(f"No games {RUN['window']}.")
@@ -598,7 +599,8 @@ def pick_top(rows, n):
     """Lowest average odds first, one line per player + stat + side (their safest line)."""
     best = {}
     now = datetime.now(timezone.utc)
-    for r in sorted((x for x in rows if x["start"] > now), key=lambda x: x["deep"]):
+    soonest = now + timedelta(hours=MIN_LEAD_HOURS)
+    for r in sorted((x for x in rows if x["start"] >= soonest), key=lambda x: x["deep"]):
         k = (norm_name(r["player"]), r["market"], r["side"])
         if k not in best:
             best[k] = r
@@ -626,7 +628,7 @@ def write_top(rows, stamp):
     # plain text for pasting into a text, Telegram or Discord
     rows_txt = [f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
                 f'{" (G)" if it["goblin"] else ""} | {it["game"]} {it["when"]} | {it["odds"]} ({it["pct"]})' for it in items]
-    head = f"{title}\n{day}, games from now through tomorrow night"
+    head = f"{title}\n{day}, games starting {MIN_LEAD_HOURS}+ hours from now through tomorrow night"
     text = "\n".join([head, ""] + rows_txt + ["", foot])
     with open(os.path.join(OUT, "top20.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
@@ -684,7 +686,7 @@ def tg_messages(items, day):
     cut = fmt_odds(APP_THRESHOLD.get("prizepicks", THRESHOLD))
     head = (f"<b>PrizePicks · top {len(items)}</b>\n"
             f"{esc(day)} · every pick {esc(cut)} or better\n"
-            f"<i>Lowest odds first. Games from now through tomorrow night.</i>")
+            f"<i>Lowest odds first. Games starting {MIN_LEAD_HOURS}+ hours from now through tomorrow night.</i>")
     blocks = []
     for it in items:
         icon = SPORT_ICON.get(it["sport"], "⚽")
