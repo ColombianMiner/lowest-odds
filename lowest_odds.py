@@ -42,6 +42,9 @@ GAMES_N = 5                 # the list = the PER_GAME lowest-odds picks from GAM
 PER_GAME = 4
 TOP_N = GAMES_N * PER_GAME                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
 IMG_N = TOP_N                # rows in the shareable image
+LIST_SPORTS = {"NBA"}       # the PrizePicks and Pick6 lists only use these sports (today + tomorrow)
+TG_PER_GAME = 2             # Telegram: the best PER-GAME pair from each NBA game of the night
+TG_MAX_GAMES = 10           # ...from at most this many games
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -579,8 +582,9 @@ def main():
             print(f"  {fmt_odds(r['deep']):>6}  {r['player']:<24} {r['side']:<5} "
                   f"{fmt_line(r['line']):<5} {r['market']:<16} {r['sport']}")
 
-    if "prizepicks" in results:
-        write_top(results["prizepicks"], stamp)
+    for bk in DFS_BOOKS:
+        write_list(bk, results.get(bk, []), stamp)
+    write_telegram(results.get("prizepicks", []))
 
     print(f"\nCredits left: {credits_left}")
     if CI:
@@ -611,75 +615,121 @@ def et_time(t):
     return f'{t.strftime("%a")} {h}{"a" if t.hour < 12 else "p"}'
 
 
-def pick_top(rows, n):
-    """Lowest average odds first, one line per player + stat + side (their safest line)."""
+def et_date(t):
+    try:
+        from zoneinfo import ZoneInfo
+        return t.astimezone(ZoneInfo("America/New_York")).date()
+    except Exception:
+        return t.date()
+
+
+def pick_top(rows, n, games_n=GAMES_N, per_game=PER_GAME, night=None):
+    """Lowest average odds first, one line per player + stat + side (their safest line).
+    Only LIST_SPORTS games; night = only games on that Eastern date."""
     best = {}
     now = datetime.now(timezone.utc)
     soonest = now + timedelta(hours=MIN_LEAD_HOURS)
-    for r in sorted((x for x in rows if x["start"] >= soonest), key=lambda x: x["deep"]):
+    ok = lambda x: (x["start"] >= soonest and x["sport"] in LIST_SPORTS
+                    and (night is None or et_date(x["start"]) == night))
+    for r in sorted((x for x in rows if ok(x)), key=lambda x: x["deep"]):
         k = (norm_name(r["player"]), r["market"], r["side"])
         if k not in best:
             best[k] = r
     out = list(best.values())
-    if not GAMES_N:
+    if not games_n:
         return out if n is None else out[:n]
     # group by game; pick the GAMES_N games whose PER_GAME safest picks are strongest, list them by start time
     by_game = {}
     for r in out:
         by_game.setdefault(r["game"], []).append(r)
-    full = [g for g in by_game.values() if len(g) >= PER_GAME]
-    short = [g for g in by_game.values() if len(g) < PER_GAME]
-    score = lambda g: sum(x["prob"] for x in g[:PER_GAME]) / min(len(g), PER_GAME)
-    # NBA games first, then anything else (football) to fill
-    nba = lambda g: g[0]["sport"] == "NBA"
-    chosen = sorted(full, key=lambda g: (not nba(g), -score(g)))[:GAMES_N]
-    if len(chosen) < GAMES_N:
-        chosen += sorted(short, key=lambda g: (not nba(g), -score(g)))[:GAMES_N - len(chosen)]
+    full = [g for g in by_game.values() if len(g) >= per_game]
+    short = [g for g in by_game.values() if len(g) < per_game]
+    score = lambda g: sum(x["prob"] for x in g[:per_game]) / min(len(g), per_game)
+    chosen = sorted(full, key=lambda g: -score(g))[:games_n]
+    if len(chosen) < games_n:
+        chosen += sorted(short, key=lambda g: -score(g))[:games_n - len(chosen)]
     chosen.sort(key=lambda g: g[0]["start"])
-    return [x for g in chosen for x in g[:PER_GAME]]
+    return [x for g in chosen for x in g[:per_game]]
 
 
-def write_top(rows, stamp):
-    top = pick_top(rows, TOP_N)
-    RUN["top"] = len(top)
-    if not top:
-        return
-    items = []
-    for i, r in enumerate(top, 1):
-        items.append({
-            "n": i, "player": r["player"], "side": "MORE" if r["side"] in ("Over", "Yes") else "LESS",
-            "line": fmt_line(r["line"]), "stat": r["market"], "goblin": bool(r["alt"]),
-            "sport": r["sport"], "game": short_game(r["game"], r["sport"]), "when": et_time(r["start"]),
-            "odds": fmt_odds(r["deep"]), "pct": f'{round(r["prob"] * 100)}%',
-        })
+def to_items(top):
+    return [{
+        "n": i, "player": r["player"], "side": "MORE" if r["side"] in ("Over", "Yes") else "LESS",
+        "line": fmt_line(r["line"]), "stat": r["market"], "goblin": bool(r["alt"]),
+        "sport": r["sport"], "game": short_game(r["game"], r["sport"]), "when": et_time(r["start"]),
+        "odds": fmt_odds(r["deep"]), "pct": f'{round(r["prob"] * 100)}%',
+    } for i, r in enumerate(top, 1)]
+
+
+# list files per app: PrizePicks keeps top20.*, Pick6 lives at an unlisted address
+LIST_BASE = {"prizepicks": "top20", "pick6": f"pick6-list-{HIDDEN}"}
+LIST_BACK = {"prizepicks": ("lowest_odds_PrizePicks.html", "Full PrizePicks report"),
+             "pick6": (f"pick6-{HIDDEN}.html", "Full Pick6 report")}
+
+
+def write_list(bk, rows, stamp):
+    """Same list for every app: NBA only, today + tomorrow, the PER_GAME lowest-odds picks from GAMES_N games."""
+    app = DFS_BOOKS[bk]
+    base = LIST_BASE.get(bk, f"list-{bk}")
+    items = to_items(pick_top(rows, TOP_N))
+    RUN.setdefault("lists", {})[app] = len(items)
+    if bk == "prizepicks":
+        RUN["top"] = len(items)
     day = now_et().strftime("%a %b %d").replace(" 0", " ")
     ngames = len({it["game"] for it in items})
-    title = (f"PrizePicks: {PER_GAME} picks from {ngames} games" if GAMES_N else
-             f"PrizePicks {fmt_odds(APP_THRESHOLD.get('prizepicks', THRESHOLD))} or better "
-             f"({'top ' + str(len(items)) if TOP_N and len(items) == TOP_N else len(items)})")
+    sp = "/".join(sorted(LIST_SPORTS))
+    title = (f"{app} {sp}: {PER_GAME} picks from {ngames} game{'s' if ngames != 1 else ''}" if items else f"{app} {sp}: no picks right now")
     foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
-    # plain text for pasting into a text, Telegram or Discord
     rows_txt = [f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
                 f'{" (G)" if it["goblin"] else ""} | {it["game"]} {it["when"]} | {it["odds"]} ({it["pct"]})' for it in items]
-    head = f"{title}\n{day}, games starting {MIN_LEAD_HOURS}+ hours from now through tomorrow night"
+    head = f"{title}\n{day}, {sp} games starting {MIN_LEAD_HOURS}+ hours from now through tomorrow night"
     text = "\n".join([head, ""] + rows_txt + ["", foot])
-    with open(os.path.join(OUT, "top20.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(OUT, f"{base}.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
-    has_img = draw_top_png(items[:IMG_N], title, day, foot, os.path.join(OUT, "top20.png"))
-    with open(os.path.join(OUT, "top.json"), "w", encoding="utf-8") as f:
-        json.dump({"day": day, "items": items}, f)
-    if CI:
-        send_telegram(items, day, os.path.join(OUT, "top20.png") if has_img else None)
+    has_img = bool(items) and draw_top_png(items[:IMG_N], title, day, foot, os.path.join(OUT, f"{base}.png"))
+    if bk == "prizepicks":
+        with open(os.path.join(OUT, "top.json"), "w", encoding="utf-8") as f:
+            json.dump({"day": day, "items": items}, f)
+    back, back_txt = LIST_BACK.get(bk, ("index.html", "Home"))
+    empty = ('<tr><td></td><td>No lines at the cutoff for these games yet. '
+             f'{html.escape(app)} may not have posted them.</td><td></td><td></td></tr>')
     page = (TOP_TEMPLATE.replace("__TITLE__", html.escape(title))
+            .replace("__APP__", html.escape(app))
+            .replace("__BACK__", back).replace("__BACKTXT__", html.escape(back_txt))
             .replace("__DAY__", html.escape(f"{day} · pulled {stamp} Eastern"))
-            .replace("__SAVE__", f'<a class="btn alt" href="top20.png?v={int(time.time())}" download="top20.png">Save as image</a>' if has_img else "")
+            .replace("__SAVE__", f'<a class="btn alt" href="{base}.png?v={int(time.time())}" download="{base.split("-")[0]}.png">Save as image</a>' if has_img else "")
             .replace("__TEXT__", json.dumps(text).replace("</", "<\\/"))
             .replace("__ROWS__", "".join(
                 f'<tr><td>{it["n"]}</td><td><b>{html.escape(it["player"])}</b><small>{html.escape(it["game"])} · {html.escape(it["when"])}</small></td>'
                 f'<td class="p"><span class="s {it["side"].lower()}">{it["side"]} {html.escape(it["line"])}</span>{" <i>G</i>" if it["goblin"] else ""}<small>{html.escape(it["stat"])}</small></td>'
-                f'<td class="o">{html.escape(it["odds"])}<small>{it["pct"]}</small></td></tr>' for it in items)))
-    with open(os.path.join(OUT, "top20.html"), "w", encoding="utf-8") as f:
+                f'<td class="o">{html.escape(it["odds"])}<small>{it["pct"]}</small></td></tr>' for it in items) or empty))
+    with open(os.path.join(OUT, f"{base}.html"), "w", encoding="utf-8") as f:
         f.write(page)
+    print(f"  {app} list: {len(items)} picks from {ngames} games -> {base}.html")
+
+
+def write_telegram(rows):
+    """Telegram: PrizePicks NBA only, the best TG_PER_GAME picks from each game of the next NBA night."""
+    soonest = datetime.now(timezone.utc) + timedelta(hours=MIN_LEAD_HOURS)
+    nights = sorted({et_date(r["start"]) for r in rows if r["sport"] in LIST_SPORTS and r["start"] >= soonest})
+    if not nights:
+        print("  Telegram: no NBA picks for tonight or tomorrow, nothing posted.")
+        return
+    night = nights[0]
+    items = to_items(pick_top(rows, None, TG_MAX_GAMES, TG_PER_GAME, night=night))
+    if not items:
+        return
+    day = f'{night.strftime("%a %b %d").replace(" 0", " ")} NBA'
+    ng = len({it['game'] for it in items})
+    title = f"NBA tonight: top {TG_PER_GAME} from {ng} game{'s' if ng != 1 else ''}"
+    img = os.path.join(OUT, "tg.png")
+    ok = draw_top_png(items, title, day, f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line.", img)
+    with open(os.path.join(OUT, "tg.json"), "w", encoding="utf-8") as f:
+        json.dump({"day": day, "title": title, "items": items}, f)
+    RUN["tg"] = len(items)
+    print(f"  Telegram list: {len(items)} picks, {day}")
+    if CI:
+        send_telegram(items, day, img if ok else None, title)
 
 
 PAGE_URL = "https://colombianminer.github.io/lowest-odds/top20.html"
@@ -713,14 +763,14 @@ STAT_SHORT = {"Points": "Pts", "Rebounds": "Reb", "Assists": "Ast", "Threes": "3
               "Receptions": "Rec", "Shots on Goal": "SOG", "Shots on Target": "Shots on Tgt"}
 
 
-def tg_messages(items, day):
+def tg_messages(items, day, title=None):
     """Clean Telegram posts: a header, then two short lines per pick, split to fit Telegram's size limit."""
     esc = html.escape
     cut = fmt_odds(APP_THRESHOLD.get("prizepicks", THRESHOLD))
     ng = len({it["game"] for it in items})
-    head = (f"<b>{f'PrizePicks: {PER_GAME} picks from {ng} games' if GAMES_N else f'PrizePicks · top {len(items)}'}</b>\n"
+    head = (f"<b>{esc(title or f'PrizePicks: {PER_GAME} picks from {ng} games')}</b>\n"
             f"{esc(day)} · every pick {esc(cut)} or better\n"
-            f"<i>Lowest odds first. Games starting {MIN_LEAD_HOURS}+ hours from now through tomorrow night.</i>")
+            f"<i>Lowest odds first. Games starting {MIN_LEAD_HOURS}+ hours from now.</i>")
     blocks = []
     for it in items:
         icon = SPORT_ICON.get(it["sport"], "⚽")
@@ -762,7 +812,7 @@ def tg_photo(token, chat, path, caption):
     return json.loads(fetch_retry(req))
 
 
-def send_telegram(items, day, img=None):
+def send_telegram(items, day, img=None, title=None):
     """Post the list to Cam's Telegram channel. Needs the TELEGRAM_BOT_TOKEN secret; the channel id comes from
     TELEGRAM_CHAT_ID, or is found from the bot's recent updates (post anything in the channel first)."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -789,11 +839,11 @@ def send_telegram(items, day, img=None):
                       f"{'; it has a webhook set, so updates go elsewhere' if hook else ''}.")
                 print("  Telegram: no channel found. Make sure the bot is an admin of the channel, post a new message there, then run again.")
                 return
-        msgs = tg_messages(items, day)
+        msgs = tg_messages(items, day, title)
         if img and os.path.exists(img):
             # the image is the post; the text list is only a backup if the image can't be sent
             ng = len({it["game"] for it in items})
-            label = f"PrizePicks: {PER_GAME} picks from {ng} games" if GAMES_N else f"PrizePicks · top {len(items)}"
+            label = html.escape(title or f"PrizePicks: {PER_GAME} picks from {ng} games")
             cap = (f"<b>{label}</b> · {html.escape(day)}\n"
                    f'<a href="{PAGE_URL}?v={int(time.time())}">Full list</a>')
             r = tg_photo(token, chat, img, cap)
@@ -880,7 +930,7 @@ def draw_top_png(items, title, day, foot, path):
 
 
 TOP_TEMPLATE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>PrizePicks list</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>__APP__ list</title>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@700&display=swap" rel="stylesheet">
 <style>
 :root{--paper:#F2F4F1;--surface:#FFFFFF;--ink:#13221B;--muted:#5E6E66;--rule:#D9E0DB;--turf:#1D6B48;--amber:#8F5D00;--amber-soft:#F4EAD3}
@@ -911,7 +961,7 @@ td.o{text-align:right;font-weight:600;white-space:nowrap;font-variant-numeric:ta
 .toast{color:var(--turf);font-weight:600;min-height:22px}
 .btn:focus-visible,a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
-<a class="back" href="lowest_odds_PrizePicks.html">‹ Full PrizePicks report</a>
+<a class="back" href="__BACK__">‹ __BACKTXT__</a>
 <h1>__TITLE__</h1><p class="day">__DAY__</p>
 <table>__ROWS__</table>
 <p class="note">Odds = average of the major sportsbooks. G = goblin line.</p>
@@ -1353,14 +1403,15 @@ def telegram_only():
     """Re-post the latest published list without pulling odds (no credits used)."""
     print("  Telegram: getting the latest published list...")
     try:
-        data = json.loads(fetch_retry(f"{PAGE_URL.replace('top20.html', 'top.json')}?v={int(time.time())}"))
+        data = json.loads(fetch_retry(f"{PAGE_URL.replace('top20.html', 'tg.json')}?v={int(time.time())}"))
     except ValueError:
-        data = parse_top_txt(fetch_retry(f"{PAGE_URL.replace('top20.html', 'top20.txt')}?v={int(time.time())}"))
-    items = data["items"][:TOP_N] if TOP_N else data["items"]
+        data = json.loads(fetch_retry(f"{PAGE_URL.replace('top20.html', 'top.json')}?v={int(time.time())}"))
+    items = data["items"]
+    title = data.get("title") or f"PrizePicks: {len(items)} picks"
     img = os.path.join(tempfile.gettempdir(), "picks.png")
-    ok = draw_top_png(items[:IMG_N], f"Top {min(IMG_N, len(items))} PrizePicks plays", data["day"],
+    ok = draw_top_png(items, title, data["day"],
                       f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line.", img)
-    send_telegram(items, data["day"], img if ok else None)
+    send_telegram(items, data["day"], img if ok else None, title)
 
 
 if __name__ == "__main__":
