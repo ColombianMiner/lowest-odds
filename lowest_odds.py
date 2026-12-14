@@ -311,7 +311,7 @@ a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
 <h1>Lowest odds</h1><p class="when">Last run __STAMP__ (Eastern)</p>
 __MSG____LINKS__
-<p class="small">Updates by itself every day at about 7:30 pm Eastern. Ask Claude to "run" for a fresh one anytime.
+<p class="small">Updates by itself every hour from 5 to 10 pm Eastern on NBA nights. Ask Claude to "run" for a fresh one anytime.
 <br><a href="lowest_odds_debug.txt">Run log</a> &nbsp; <a href="lowest_odds_all_lines.csv">Every line (CSV)</a></p>
 </main></body></html>"""
 
@@ -358,12 +358,16 @@ def main():
                 games.append((s, e, t))
     if not games:
         sys.exit(f"No games {RUN['window']}.")
+    if os.environ.get("REQUIRE_NBA") and not any(SPORTS[g[0]] == "NBA" for g in games):
+        # the hourly evening runs are only for NBA nights; finding games is free, so this costs nothing
+        sys.exit(f"No NBA games starting {MIN_LEAD_HOURS}+ hours from now, so this run was skipped.")
     print(f"\nFound {len(games)} upcoming games. Checking which props each app has...")
 
     # 2) see which prop markets each book has for each game (1 credit per game)
     #    On GitHub the whole run (these checks + the odds) stays under MAX_CREDITS: soonest games first.
     cap = int(os.environ.get("MAX_CREDITS", "100") or 100) if CI else None
-    games.sort(key=lambda g: g[2])
+    # NBA games get priced first, then the rest; soonest first within each
+    games.sort(key=lambda g: (SPORTS[g[0]] != "NBA", g[2]))
     plan, checks, planned, unchecked = [], 0, 0, 0
     for s, e, t in games:
         if cap is not None and checks + planned + 1 > cap:
@@ -616,9 +620,11 @@ def pick_top(rows, n):
     full = [g for g in by_game.values() if len(g) >= PER_GAME]
     short = [g for g in by_game.values() if len(g) < PER_GAME]
     score = lambda g: sum(x["prob"] for x in g[:PER_GAME]) / min(len(g), PER_GAME)
-    chosen = sorted(full, key=score, reverse=True)[:GAMES_N]
+    # NBA games first, then anything else (football) to fill
+    nba = lambda g: g[0]["sport"] == "NBA"
+    chosen = sorted(full, key=lambda g: (not nba(g), -score(g)))[:GAMES_N]
     if len(chosen) < GAMES_N:
-        chosen += sorted(short, key=score, reverse=True)[:GAMES_N - len(chosen)]
+        chosen += sorted(short, key=lambda g: (not nba(g), -score(g)))[:GAMES_N - len(chosen)]
     chosen.sort(key=lambda g: g[0]["start"])
     return [x for g in chosen for x in g[:PER_GAME]]
 

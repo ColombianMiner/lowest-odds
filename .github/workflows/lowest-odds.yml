@@ -1,7 +1,7 @@
 name: Lowest odds
 
 on:
-  # The daily ~7:30 pm Eastern run is started by a Claude scheduled task that updates .run
+  # Hourly 5-10 pm Eastern runs are started by a Claude scheduled task that updates .run
   # (GitHub's own timer started runs up to 12 hours late, so it's not used).
   # Claude can start a run from chat by updating the .run file
   push:
@@ -11,11 +11,11 @@ on:
     inputs:
       sports:
         description: "Sports to scan (nba, nfl, nhl, ncaab... or all)"
-        default: "all"
+        default: "nba,nfl,ncaaf"
         required: false
       max_credits:
         description: "Most Odds API credits one run may use (soonest games first)"
-        default: "100"
+        default: "175"
         required: false
 
 permissions:
@@ -63,8 +63,9 @@ jobs:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || '-1005931692774' }}
-          SPORTS: ${{ inputs.sports || 'all' }}
-          MAX_CREDITS: ${{ inputs.max_credits || '100' }}
+          SPORTS: ${{ inputs.sports || 'nba,nfl,ncaaf' }}
+          REQUIRE_NBA: "1"
+          MAX_CREDITS: ${{ inputs.max_credits || '175' }}
           LOWEST_ODDS_OUT: site
         run: python lowest_odds.py
       - uses: actions/configure-pages@v5
