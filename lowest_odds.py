@@ -36,7 +36,7 @@ SPORTSBOOKS = ["draftkings", "fanduel", "fanatics", "betmgm",
                "williamhill_us", "espnbet", "betrivers", "hardrockbet"]
 REQUIRE_BOTH_BOOKS = False  # True = EVERY book above must carry the line
 DAYS_AHEAD = 1              # games from now through the end of tomorrow (Eastern). 0 = today only
-MIN_LEAD_HOURS = 2          # skip games starting sooner than this after the run (time to get the picks in)
+MIN_LEAD_HOURS = 0          # skip games starting sooner than this many hours after the run (0 = any game not started yet)
 DEFAULT_SPORTS = ["ALL"]    # what runs when you just press Enter ("ALL" = every sport below in season)
 GAMES_N = 5                 # the list = the PER_GAME lowest-odds picks from GAMES_N different games
 PER_GAME = 4
@@ -373,7 +373,7 @@ def main():
         sys.exit(f"No games {RUN['window']}.")
     if os.environ.get("REQUIRE_NBA") and not any(SPORTS[g[0]] == "NBA" for g in games):
         # the hourly evening runs are only for NBA nights; finding games is free, so this costs nothing
-        sys.exit(f"No NBA games starting {MIN_LEAD_HOURS}+ hours from now, so this run was skipped.")
+        sys.exit("No NBA games left to play, so this run was skipped.")
     print(f"\nFound {len(games)} upcoming games. Checking which props each app has...")
 
     # 2) see which prop markets each book has for each game (1 credit per game)
@@ -682,7 +682,7 @@ def write_list(bk, rows, stamp):
     foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
     rows_txt = [f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
                 f'{" (G)" if it["goblin"] else ""} | {it["game"]} {it["when"]} | {it["odds"]} ({it["pct"]})' for it in items]
-    head = f"{title}\n{day}, {sp} games starting {MIN_LEAD_HOURS}+ hours from now through tomorrow night"
+    head = f"{title}\n{day}, {sp} games not started yet, through tomorrow night"
     text = "\n".join([head, ""] + rows_txt + ["", foot])
     with open(os.path.join(OUT, f"{base}.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
@@ -770,7 +770,7 @@ def tg_messages(items, day, title=None):
     ng = len({it["game"] for it in items})
     head = (f"<b>{esc(title or f'PrizePicks: {PER_GAME} picks from {ng} games')}</b>\n"
             f"{esc(day)} · every pick {esc(cut)} or better\n"
-            f"<i>Lowest odds first. Games starting {MIN_LEAD_HOURS}+ hours from now.</i>")
+            f"<i>Lowest odds first. Games not started yet.</i>")
     blocks = []
     for it in items:
         icon = SPORT_ICON.get(it["sport"], "⚽")
