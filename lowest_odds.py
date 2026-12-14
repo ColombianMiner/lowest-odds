@@ -273,13 +273,23 @@ def now_et():
         return datetime.now()
 
 
+# Pick6 lives at an unlisted address so nothing on the PrizePicks pages leads to it.
+HIDDEN = "5aabb60069"
+PAGE_FILE = {"PrizePicks": "lowest_odds_PrizePicks.html", "Pick6": f"pick6-{HIDDEN}.html"}
+
+
+def page_file(app):
+    return PAGE_FILE.get(app, f"lowest_odds_{app}.html")
+
+
 def write_index():
     """Home page for the phone: links to each report plus the run log."""
     stamp = RUN["stamp"] or now_et().strftime("%a %b %d at %I:%M %p").replace(" 0", " ")
+    # PrizePicks only: Pick6 is never linked from here
     links = "".join(
-        f'<a class="rep" href="lowest_odds_{html.escape(app)}.html?v={int(time.time())}"><b>{html.escape(app)}</b>'
+        f'<a class="rep" href="{page_file(app)}?v={int(time.time())}"><b>{html.escape(app)} full report</b>'
         f'<span>{n} line{"s" if n != 1 else ""} at {cut(k)} or better</span></a>'
-        for k, app in DFS_BOOKS.items() for n in [RUN["counts"].get(app)] if n is not None)
+        for k, app in DFS_BOOKS.items() if app == "PrizePicks" for n in [RUN["counts"].get(app)] if n is not None)
     if RUN.get("top"):
         links = (f'<a class="rep top" href="top20.html?v={int(time.time())}"><b>PrizePicks list ({RUN["top"]})</b>'
                  f'<span>Every line {fmt_odds(APP_THRESHOLD.get("prizepicks", THRESHOLD))} or better, lowest odds first</span></a>') + links
@@ -290,7 +300,7 @@ def write_index():
 
 
 INDEX_TEMPLATE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Lowest odds</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>PrizePicks lowest odds</title>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@700&display=swap" rel="stylesheet">
 <style>
 :root{--paper:#F2F4F1;--surface:#FFFFFF;--ink:#13221B;--muted:#5E6E66;--rule:#D9E0DB;--turf:#1D6B48;--amber:#8F5D00;--amber-soft:#F4EAD3}
@@ -309,15 +319,15 @@ h1{font:700 46px/1 "Barlow Condensed",sans-serif;margin:0 0 6px}
 .small a{color:var(--muted)}
 a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
-<h1>Lowest odds</h1><p class="when">Last run __STAMP__ (Eastern)</p>
+<h1>PrizePicks lowest odds</h1><p class="when">Last run __STAMP__ (Eastern)</p>
 __MSG____LINKS__
-<p class="small">Updates by itself every hour from 5 to 10 pm Eastern on NBA nights. Ask Claude to "run" for a fresh one anytime.
-<br><a href="lowest_odds_debug.txt">Run log</a> &nbsp; <a href="lowest_odds_all_lines.csv">Every line (CSV)</a></p>
+<p class="small">Updates by itself at about 7:30, 9:30 and 10:30 pm Eastern.
+</p>
 </main></body></html>"""
 
 
 def main():
-    sys.stdout = Tee(os.path.join(OUT, "lowest_odds_debug.txt"))
+    sys.stdout = Tee(os.path.join(OUT, f"run-log-{HIDDEN}.txt"))
     print(f"\n=== LOWEST ODDS FINDER ({DFS_TXT}) ===\n")
     key = get_key()
 
@@ -537,7 +547,7 @@ def main():
     sb_lines = {}
     for (n_, mk_, sd_, pt_) in sb:
         sb_lines.setdefault((n_, mk_, sd_), set()).add(pt_)
-    with open(os.path.join(OUT, "lowest_odds_all_lines.csv"), "w", newline="", encoding="utf-8") as f:
+    with open(os.path.join(OUT, f"all-lines-{HIDDEN}.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["app", "player", "stat", "side", "line", "alt_line", "app_price"]
                    + [BOOK_LABEL.get(b, b) for b in SPORTSBOOKS]
@@ -559,7 +569,7 @@ def main():
     paths = []
     for bk, rows in results.items():
         RUN["counts"][DFS_BOOKS[bk]] = len(rows)
-        p = os.path.join(OUT, f"lowest_odds_{DFS_BOOKS[bk]}.html")
+        p = os.path.join(OUT, page_file(DFS_BOOKS[bk]))
         with open(p, "w", encoding="utf-8") as f:
             f.write(build_html(DFS_BOOKS[bk], rows, stamp, cut(bk)))
         paths.append(p)
@@ -901,7 +911,7 @@ td.o{text-align:right;font-weight:600;white-space:nowrap;font-variant-numeric:ta
 .toast{color:var(--turf);font-weight:600;min-height:22px}
 .btn:focus-visible,a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
-<a class="back" href="./">‹ Lowest odds</a>
+<a class="back" href="lowest_odds_PrizePicks.html">‹ Full PrizePicks report</a>
 <h1>__TITLE__</h1><p class="day">__DAY__</p>
 <table>__ROWS__</table>
 <p class="note">Odds = average of the major sportsbooks. G = goblin line.</p>
