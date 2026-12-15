@@ -43,6 +43,7 @@ PER_GAME = 4
 TOP_N = GAMES_N * PER_GAME                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
 IMG_N = TOP_N                # rows in the shareable image
 LIST_SPORTS = {"NBA"}       # the PrizePicks and Pick6 lists only use these sports (today + tomorrow)
+TG_MIN_PICKS = 10           # Telegram: never post fewer than this; move to the next NBA day instead
 TG_PER_GAME = 2             # Telegram: the best PER-GAME pair from each NBA game of the night
 TG_MAX_GAMES = 10           # ...from at most this many games
 SPORTS = {                  # Odds API sport key -> short label
@@ -718,13 +719,21 @@ def write_telegram(rows):
     if not nights:
         print("  Telegram: no NBA picks for tonight or tomorrow, nothing posted.")
         return
-    night = nights[0]
-    items = to_items(pick_top(rows, None, TG_MAX_GAMES, TG_PER_GAME, night=night))
+    # need at least TG_MIN_PICKS picks; if tonight has fewer, use the next NBA day instead
+    night, items = None, []
+    for n_ in nights:
+        its = to_items(pick_top(rows, None, TG_MAX_GAMES, TG_PER_GAME, night=n_))
+        print(f"  Telegram: {n_} has {len(its)} pick(s)")
+        if len(its) >= TG_MIN_PICKS:
+            night, items = n_, its
+            break
     if not items:
+        print(f"  Telegram: no NBA day has {TG_MIN_PICKS}+ picks yet, nothing posted.")
         return
     day = f'{night.strftime("%a %b %d").replace(" 0", " ")} NBA'
     ng = len({it['game'] for it in items})
-    title = f"NBA tonight: top {TG_PER_GAME} from {ng} game{'s' if ng != 1 else ''}"
+    when = "tonight" if night == et_date(datetime.now(timezone.utc)) else night.strftime("%A")
+    title = f"NBA {when}: top {TG_PER_GAME} from {ng} game{'s' if ng != 1 else ''}"
     img = os.path.join(OUT, "tg.png")
     ok = draw_top_png(items, title, day, f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line.", img)
     with open(os.path.join(OUT, "tg.json"), "w", encoding="utf-8") as f:
