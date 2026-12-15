@@ -14,8 +14,8 @@ on:
         default: "nba,nfl,ncaaf"
         required: false
       max_credits:
-        description: "Most Odds API credits one run may use (soonest games first)"
-        default: "600"
+        description: "Odds API credit limit per run (0 = no limit, full slate)"
+        default: "0"
         required: false
 
 permissions:
@@ -65,7 +65,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ vars.TELEGRAM_CHAT_ID || '-1005931692774' }}
           SPORTS: ${{ inputs.sports || 'nba,nfl,ncaaf' }}
           REQUIRE_NBA: "1"
-          MAX_CREDITS: ${{ inputs.max_credits || '600' }}
+          MAX_CREDITS: ${{ inputs.max_credits || '0' }}
           LOWEST_ODDS_OUT: site
         run: python lowest_odds.py
       - uses: actions/configure-pages@v5

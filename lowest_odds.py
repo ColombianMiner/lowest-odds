@@ -378,7 +378,10 @@ def main():
 
     # 2) see which prop markets each book has for each game (1 credit per game)
     #    On GitHub the whole run (these checks + the odds) stays under MAX_CREDITS: soonest games first.
-    cap = int(os.environ.get("MAX_CREDITS", "100") or 100) if CI else None
+    # MAX_CREDITS of 0 / off / blank = no limit: every game gets priced (the full slate)
+    _mc = os.environ.get("MAX_CREDITS", "").strip().lower()
+    cap = int(_mc) if (CI and _mc not in ("", "0", "off", "none")) else None
+    full_cap = cap
     # NBA games get priced first, then the rest; soonest first within each
     games.sort(key=lambda g: (SPORTS[g[0]] != "NBA", g[2]))
     plan, checks, planned, unchecked = [], 0, 0, 0
@@ -416,8 +419,8 @@ def main():
     est = sum(len(m) for *_, m in plan)
     print(f"\n{len(plan)} games have matching props. Pulling odds will cost about {est} credits.")
     print(f"Credits left on your plan: {credits_left}")
-    if CI:
-        cap = int(os.environ.get("MAX_CREDITS", "100") or 100) - checks
+    if full_cap is not None:
+        cap = full_cap - checks
         if est > cap:
             # keep the soonest games that fit; later games wait for the next run
             plan.sort(key=lambda p: p[2])
