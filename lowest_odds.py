@@ -436,7 +436,7 @@ def main():
                    f"and skipped {skipped} later ones.")
             print("  " + msg)
             RUN["message"] = msg
-    elif input("Go ahead? (Enter = yes, n = no): ").strip().lower().startswith("n"):
+    elif not CI and input("Go ahead? (Enter = yes, n = no): ").strip().lower().startswith("n"):
         sys.exit("Stopped. No odds pulled.")
 
     # 3) pull the odds
