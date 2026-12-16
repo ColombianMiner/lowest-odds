@@ -727,13 +727,31 @@ def write_telegram(rows):
         if len(its) >= TG_MIN_PICKS:
             night, items = n_, its
             break
+    # one-off override: a .tgforce file holding today's Eastern date sends whatever NBA picks exist (tonight + tomorrow)
+    force = False
+    try:
+        with open(os.path.join(HERE, ".tgforce")) as f:
+            force = f.read().strip() == str(et_date(datetime.now(timezone.utc)))
+    except OSError:
+        pass
+    if not items and force:
+        for n_ in nights[:2]:
+            items += to_items(pick_top(rows, None, TG_MAX_GAMES, TG_PER_GAME, night=n_))
+        for i, it in enumerate(items, 1):
+            it["n"] = i
+        if items:
+            ng = len({it['game'] for it in items})
+            day = " + ".join(n_.strftime("%a %b %d").replace(" 0", " ") for n_ in nights[:2]) + " NBA"
+            title = f"NBA tonight + tomorrow: {len(items)} picks from {ng} game{'s' if ng != 1 else ''}"
+            print("  Telegram: sending anyway (one-off override)")
     if not items:
         print(f"  Telegram: no NBA day has {TG_MIN_PICKS}+ picks yet, nothing posted.")
         return
-    day = f'{night.strftime("%a %b %d").replace(" 0", " ")} NBA'
-    ng = len({it['game'] for it in items})
-    when = "tonight" if night == et_date(datetime.now(timezone.utc)) else night.strftime("%A")
-    title = f"NBA {when}: top {TG_PER_GAME} from {ng} game{'s' if ng != 1 else ''}"
+    if not force or night is not None:
+        day = f'{night.strftime("%a %b %d").replace(" 0", " ")} NBA'
+        ng = len({it['game'] for it in items})
+        when = "tonight" if night == et_date(datetime.now(timezone.utc)) else night.strftime("%A")
+        title = f"NBA {when}: top {TG_PER_GAME} from {ng} game{'s' if ng != 1 else ''}"
     img = os.path.join(OUT, "tg.png")
     ok = draw_top_png(items, title, day, f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line.", img)
     with open(os.path.join(OUT, "tg.json"), "w", encoding="utf-8") as f:
