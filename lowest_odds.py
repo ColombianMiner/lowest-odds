@@ -688,6 +688,8 @@ def write_list(bk, rows, stamp):
     ngames = len({it["game"] for it in items})
     sp = "/".join(sorted(sports))
     title = (f"{app} {sp}: {PER_GAME} picks from {ngames} game{'s' if ngames != 1 else ''}" if items else f"{app} {sp}: no picks right now")
+    if all_games and items:
+        title = f"{app} {sp}: {ngames} game{'s' if ngames != 1 else ''}"   # short, so it fits the image
     foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
     rows_txt = [f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
                 f'{" (G)" if it["goblin"] else ""} | {it["game"]} {it["when"]} | {it["odds"]} ({it["pct"]})' for it in items]
