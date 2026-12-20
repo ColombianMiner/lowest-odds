@@ -42,7 +42,8 @@ GAMES_N = 5                 # the list = the PER_GAME lowest-odds picks from GAM
 PER_GAME = 4
 TOP_N = GAMES_N * PER_GAME                  # PrizePicks list size (lowest odds first; None = every line at the cutoff or better)
 IMG_N = TOP_N                # rows in the shareable image
-LIST_SPORTS = {"NBA"}       # the PrizePicks and Pick6 lists only use these sports (today + tomorrow)
+LIST_SPORTS = {"NBA"}       # the Pick6 list and Telegram only use these sports (today + tomorrow)
+PP_SPORTS = {"NBA", "NFL"}  # the PrizePicks list uses EVERY game from these sports (PER_GAME picks each, no game limit)
 TG_MIN_PICKS = 10           # Telegram: never post fewer than this; move to the next NBA day instead
 TG_PER_GAME = 2             # Telegram: the best PER-GAME pair from each NBA game of the night
 TG_MAX_GAMES = 10           # ...from at most this many games
@@ -372,9 +373,9 @@ def main():
                 games.append((s, e, t))
     if not games:
         sys.exit(f"No games {RUN['window']}.")
-    if os.environ.get("REQUIRE_NBA") and not any(SPORTS[g[0]] == "NBA" for g in games):
-        # the hourly evening runs are only for NBA nights; finding games is free, so this costs nothing
-        sys.exit("No NBA games left to play, so this run was skipped.")
+    if os.environ.get("REQUIRE_NBA") and not any(SPORTS[g[0]] in PP_SPORTS for g in games):
+        # the hourly evening runs only go ahead when there are NBA or NFL games; finding games is free, so this costs nothing
+        sys.exit("No NBA or NFL games left to play, so this run was skipped.")
     print(f"\nFound {len(games)} upcoming games. Checking which props each app has...")
 
     # 2) see which prop markets each book has for each game (1 credit per game)
@@ -627,13 +628,14 @@ def et_date(t):
         return t.date()
 
 
-def pick_top(rows, n, games_n=GAMES_N, per_game=PER_GAME, night=None):
+def pick_top(rows, n, games_n=GAMES_N, per_game=PER_GAME, night=None, sports=None):
     """Lowest average odds first, one line per player + stat + side (their safest line).
-    Only LIST_SPORTS games; night = only games on that Eastern date."""
+    Only games from `sports` (default LIST_SPORTS); night = only games on that Eastern date."""
+    sports = sports or LIST_SPORTS
     best = {}
     now = datetime.now(timezone.utc)
     soonest = now + timedelta(hours=MIN_LEAD_HOURS)
-    ok = lambda x: (x["start"] >= soonest and x["sport"] in LIST_SPORTS
+    ok = lambda x: (x["start"] >= soonest and x["sport"] in sports
                     and (night is None or et_date(x["start"]) == night))
     for r in sorted((x for x in rows if ok(x)), key=lambda x: x["deep"]):
         k = (norm_name(r["player"]), r["market"], r["side"])
@@ -672,16 +674,19 @@ LIST_BACK = {"prizepicks": ("lowest_odds_PrizePicks.html", "Full PrizePicks repo
 
 
 def write_list(bk, rows, stamp):
-    """Same list for every app: NBA only, today + tomorrow, the PER_GAME lowest-odds picks from GAMES_N games."""
+    """Today + tomorrow, the PER_GAME lowest-odds picks per game.
+    PrizePicks: every PP_SPORTS game. Other apps: the best GAMES_N games from LIST_SPORTS."""
     app = DFS_BOOKS[bk]
     base = LIST_BASE.get(bk, f"list-{bk}")
-    items = to_items(pick_top(rows, TOP_N))
+    all_games = bk == "prizepicks"
+    sports = PP_SPORTS if all_games else LIST_SPORTS
+    items = to_items(pick_top(rows, TOP_N, games_n=len(rows) if all_games else GAMES_N, sports=sports))
     RUN.setdefault("lists", {})[app] = len(items)
     if bk == "prizepicks":
         RUN["top"] = len(items)
     day = now_et().strftime("%a %b %d").replace(" 0", " ")
     ngames = len({it["game"] for it in items})
-    sp = "/".join(sorted(LIST_SPORTS))
+    sp = "/".join(sorted(sports))
     title = (f"{app} {sp}: {PER_GAME} picks from {ngames} game{'s' if ngames != 1 else ''}" if items else f"{app} {sp}: no picks right now")
     foot = f"Odds = average of {len(SPORTSBOOKS)} major sportsbooks. G = goblin line."
     rows_txt = [f'{it["n"]}. {it["player"]} {it["side"]} {it["line"]} {it["stat"]}'
@@ -690,7 +695,7 @@ def write_list(bk, rows, stamp):
     text = "\n".join([head, ""] + rows_txt + ["", foot])
     with open(os.path.join(OUT, f"{base}.txt"), "w", encoding="utf-8") as f:
         f.write(text + "\n")
-    has_img = bool(items) and draw_top_png(items[:IMG_N], title, day, foot, os.path.join(OUT, f"{base}.png"))
+    has_img = bool(items) and draw_top_png(items if all_games else items[:IMG_N], title, day, foot, os.path.join(OUT, f"{base}.png"))
     if bk == "prizepicks":
         with open(os.path.join(OUT, "top.json"), "w", encoding="utf-8") as f:
             json.dump({"day": day, "items": items}, f)
