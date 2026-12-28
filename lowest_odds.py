@@ -47,6 +47,26 @@ PP_SPORTS = {"NBA", "NFL"}  # the PrizePicks list uses EVERY game from these spo
 TG_MIN_PICKS = 10           # Telegram: never post fewer than this; move to the next NBA day instead
 TG_PER_GAME = 2             # Telegram: the best PER-GAME pair from each NBA game of the night
 TG_MAX_GAMES = 10           # ...from at most this many games
+# ---------- credit saver ----------
+# The Odds API charges 1 credit per prop type per game, so each run only buys what has gone stale
+# and keeps the rest from earlier runs (saved in STATE_FILE).
+DAILY_CREDITS = 950         # never spend more than this in one day (Eastern)
+GOBLIN_ONLY = True          # skip standard lines: in the Dec 2026 review none was anywhere near -500 (best was -200)
+SOON_HOURS = 1.5            # a game is "soon" when it starts within this many hours
+SOON_MIN = 25               # soon: re-checked every run (minutes)
+LATER_MIN = 85              # later tonight: re-checked every hour and a half
+FINAL_MIN = 180             # last run of the night: tomorrow's games are re-checked if older than this
+OTHER_SPORTS_MIN = 12 * 60  # tomorrow's games until the last run, and college football: once a day
+MAIN_STATS = {              # basketball and football: the only stats bought (Cam doesn't want the less common ones)
+    "player_points", "player_rebounds", "player_assists", "player_points_rebounds_assists",
+    "player_points_rebounds", "player_points_assists", "player_rebounds_assists",
+    "player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions",
+    "player_pass_attempts", "player_rush_attempts", "player_pass_completions",
+}
+# When the link updates by itself (Eastern): every half hour from this hour through LAST_RUN
+START_HOUR = {"weekday": 18, "weekend": 15}
+LAST_RUN = (22, 30)
+TG_HOURS = {19, 20, 21, 22}  # automatic runs post to Telegram only at half past these hours
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -81,6 +101,12 @@ CI = os.environ.get("GITHUB_ACTIONS") == "true"
 OUT = os.environ.get("LOWEST_ODDS_OUT") or HERE
 os.makedirs(OUT, exist_ok=True)
 RUN = {"counts": {}, "message": "", "stamp": ""}
+STATE_FILE = os.environ.get("STATE_FILE", "")     # GitHub runs keep earlier prices here; empty = start fresh
+AUTO = os.environ.get("AUTO") == "1"              # started by the schedule, not by a person
+
+
+class OutOfCredits(Exception):
+    pass
 
 
 def ask(prompt, env_name, default=""):
@@ -170,6 +196,8 @@ def get(path, key, **params):
                 return json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="ignore")
+            if "OUT_OF_USAGE_CREDITS" in body or "quota has been reached" in body:
+                raise OutOfCredits()
             if e.code == 401:
                 if os.path.exists(KEY_FILE):
                     os.remove(KEY_FILE)
@@ -326,16 +354,13 @@ a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
 <h1>PrizePicks lowest odds</h1><p class="when">Last run __STAMP__ (Eastern)</p>
 __MSG____LINKS__
-<p class="small">Updates by itself at about 7:30, 9:30 and 10:30 pm Eastern.
+<p class="small">Updates by itself every half hour until 10:30 pm Eastern, starting at 6 pm on weekdays and 3 pm on weekends.
 </p>
 </main></body></html>"""
 
 
-def main():
-    sys.stdout = Tee(os.path.join(OUT, f"run-log-{HIDDEN}.txt"))
-    print(f"\n=== LOWEST ODDS FINDER ({DFS_TXT}) ===\n")
-    key = get_key()
-
+def gather(st, key, now, cutoff):
+    """Finds the games (free) and refreshes their prices. Returns the sports being scanned."""
     active = get("/sports", key)                # free call
     if active is None:
         sys.exit("\nCouldn't connect to the Odds API. Check your internet and try again.\n"
@@ -343,8 +368,6 @@ def main():
                  "    open \"/Applications/Python 3*/Install Certificates.command\"")
     active_keys = {s["key"] for s in active if s.get("active")}
     sports = [s for s in SPORTS if s in active_keys]
-    if not sports:
-        sys.exit("None of the sports in SETTINGS are in season right now.")
     print("In season: " + ", ".join(SPORTS[s] for s in sports))
     default = ",".join(DEFAULT_SPORTS)
     pick = ask(f"Which sports? (Enter = {default}, 'all' = everything, or type like nba,nfl): ", "SPORTS").lower()
@@ -353,124 +376,74 @@ def main():
     if pick != "all":
         wanted = {w.strip() for w in (pick or default.lower()).split(",")}
         sports = [s for s in sports if SPORTS[s].lower() in wanted]
-        if not sports:
-            sys.exit(f"{default if not pick else pick.upper()} has no games listed right now. Stopping.")
 
-    now = datetime.now(timezone.utc)
-    et_now = now_et()
-    cutoff = (et_now.replace(hour=0, minute=0, second=0, microsecond=0)
-              + timedelta(days=DAYS_AHEAD + 1)).astimezone(timezone.utc)
-    RUN["window"] = "today and tomorrow" if DAYS_AHEAD == 1 else ("today" if DAYS_AHEAD == 0 else f"the next {DAYS_AHEAD + 1} days")
-    all_books = ",".join(SPORTSBOOKS + list(DFS_BOOKS))
-
-    # 1) find games (free)
     games = []
     for s in sports:
-        evs = get(f"/sports/{s}/events", key) or []
+        evs = get(f"/sports/{s}/events", key)
+        if evs is None:
+            continue
+        ids = {e["id"] for e in evs}
+        st["games"] = {i: g for i, g in st["games"].items() if g["key"] != s or i in ids}   # drop called-off games
         for e in evs:
             t = datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00"))
             if now + timedelta(hours=MIN_LEAD_HOURS) <= t <= cutoff:
                 games.append((s, e, t))
-    if not games:
-        sys.exit(f"No games {RUN['window']}.")
+    print(f"\nFound {len(games)} upcoming games. Credits left on your plan: {credits_left}")
     if os.environ.get("REQUIRE_NBA") and not any(SPORTS[g[0]] in PP_SPORTS for g in games):
-        # the hourly evening runs only go ahead when there are NBA or NFL games; finding games is free, so this costs nothing
-        sys.exit("No NBA or NFL games left to play, so this run was skipped.")
-    print(f"\nFound {len(games)} upcoming games. Checking which props each app has...")
-
-    # 2) see which prop markets each book has for each game (1 credit per game)
-    #    On GitHub the whole run (these checks + the odds) stays under MAX_CREDITS: soonest games first.
-    # MAX_CREDITS of 0 / off / blank = no limit: every game gets priced (the full slate)
+        print("No NBA or NFL games left to play, so no odds were bought.")
+        return sports
+    # MAX_CREDITS of 0 / off / blank = only the DAILY_CREDITS limit applies
     _mc = os.environ.get("MAX_CREDITS", "").strip().lower()
     cap = int(_mc) if (CI and _mc not in ("", "0", "off", "none")) else None
-    full_cap = cap
-    # NBA games get priced first, then the rest; soonest first within each
-    games.sort(key=lambda g: (SPORTS[g[0]] != "NBA", g[2]))
-    plan, checks, planned, unchecked = [], 0, 0, 0
-    for s, e, t in games:
-        if cap is not None and checks + planned + 1 > cap:
-            unchecked += 1
-            continue
-        checks += 1
-        info = get(f"/sports/{s}/events/{e['id']}/markets", key, bookmakers=all_books)
-        if not info:
-            continue
-        have = {}
-        for b in info.get("bookmakers", []):
-            have[b["key"]] = {m["key"] for m in b.get("markets", []) if is_player_market(m["key"])}
-        for bk_, ms_ in have.items():
-            DBG["listed"].setdefault(bk_, set()).update(ms_)
-        sb_bases = {base_market(m) for b in SPORTSBOOKS for m in have.get(b, set())}
-        dfs_bases = {base_market(m) for b in DFS_BOOKS for m in have.get(b, set())}
-        shared = sb_bases & dfs_bases
-        if not shared:
-            continue
-        mkts = sorted({m for ms in have.values() for m in ms if base_market(m) in shared})
-        if cap is not None and checks + planned + len(mkts) > cap:
-            unchecked += 1
-            continue
-        planned += len(mkts)
-        plan.append((s, e, t, mkts))
-    if unchecked:
-        RUN["message"] = (f"Credit limit {cap}: priced the {len(plan)} soonest games with matching props "
-                          f"and skipped {unchecked} later ones.")
+    if games and not CI and input(f"Pull odds for {len(games)} games (up to about 8 credits each)? (Enter = yes, n = no): ").strip().lower().startswith("n"):
+        sys.exit("Stopped. No odds pulled.")
+    refresh_prices(st, games, key, cap)
+    return sports
+
+
+def main():
+    sys.stdout = Tee(os.path.join(OUT, f"run-log-{HIDDEN}.txt"))
+    print(f"\n=== LOWEST ODDS FINDER ({DFS_TXT}) ===\n")
+    key = get_key()
+
+    st = load_state()
+    now = datetime.now(timezone.utc)
+    cutoff = (now_et().replace(hour=0, minute=0, second=0, microsecond=0)
+              + timedelta(days=DAYS_AHEAD + 1)).astimezone(timezone.utc)
+    RUN["window"] = "today and tomorrow" if DAYS_AHEAD == 1 else ("today" if DAYS_AHEAD == 0 else f"the next {DAYS_AHEAD + 1} days")
+    try:
+        sports = gather(st, key, now, cutoff)
+    except OutOfCredits:
+        sports = list(SPORTS)
+        RUN["message"] = "Out of Odds API credits, so nothing new was pulled. Each line shows when it was last checked."
         print("  " + RUN["message"])
 
-    if not plan:
-        sys.exit(f"No props are shared between {BOOKS_TXT} and {DFS_TXT} right now.")
-    est = sum(len(m) for *_, m in plan)
-    print(f"\n{len(plan)} games have matching props. Pulling odds will cost about {est} credits.")
-    print(f"Credits left on your plan: {credits_left}")
-    if full_cap is not None:
-        cap = full_cap - checks
-        if est > cap:
-            # keep the soonest games that fit; later games wait for the next run
-            plan.sort(key=lambda p: p[2])
-            kept, used = [], 0
-            for p_ in plan:
-                if used + len(p_[3]) > cap:
-                    continue
-                kept.append(p_)
-                used += len(p_[3])
-            skipped = len(plan) - len(kept)
-            plan = kept
-            msg = (f"Credit limit {cap}: priced the {len(kept)} soonest games (about {used} credits) "
-                   f"and skipped {skipped} later ones.")
-            print("  " + msg)
-            RUN["message"] = msg
-    elif not CI and input("Go ahead? (Enter = yes, n = no): ").strip().lower().startswith("n"):
-        sys.exit("Stopped. No odds pulled.")
-
-    # 3) pull the odds
+    # 3) every saved price for games that haven't started
     sb = {}                                   # (name, mkt, side, line) -> {book: price}
     dfs = {b: {} for b in DFS_BOOKS}           # book -> key -> row
-    for i, (s, e, t, mkts) in enumerate(plan, 1):
-        game = f"{e['away_team']} @ {e['home_team']}"
-        print(f"  [{i}/{len(plan)}] {SPORTS[s]}  {game}")
-        data = get(f"/sports/{s}/events/{e['id']}/odds", key,
-                   bookmakers=all_books, markets=",".join(mkts), oddsFormat="american")
-        if not data:
+    st["games"] = {i: g for i, g in st["games"].items() if g["start"] > now.timestamp()}
+    save_state(st)
+    for g in st["games"].values():
+        start = datetime.fromtimestamp(g["start"], timezone.utc)
+        if g["key"] not in sports or not now + timedelta(hours=MIN_LEAD_HOURS) <= start <= cutoff:
             continue
-        for b in data.get("bookmakers", []):
-            bk = b["key"]
-            for m in b.get("markets", []):
-                mk = base_market(m["key"])
-                alt = m["key"].endswith("_alternate")
-                for o in m.get("outcomes", []):
-                    player = o.get("description") or ""
-                    if not player or o.get("point") is None or o.get("price") is None:
-                        continue
-                    side = norm_side(o["name"])
-                    k = (norm_name(player), mk, side, float(o["point"]))
-                    price = float(o["price"])
+        for mkey, saved in g["mk"].items():
+            mk = base_market(mkey)
+            alt = mkey.endswith("_alternate")
+            for bk, outcomes in saved["b"].items():
+                DBG["listed"].setdefault(bk, set()).add(mkey)
+                for player, side, point, price in outcomes:
+                    side = norm_side(side)
+                    k = (norm_name(player), mk, side, float(point))
+                    price = float(price)
                     if bk in SPORTSBOOKS:
                         cur = sb.setdefault(k, {})
                         cur[bk] = min(price, cur.get(bk, 9999))
                     elif bk in DFS_BOOKS:
                         dfs[bk][k] = {
                             "player": player, "market": nice_market(mk), "side": side,
-                            "line": float(o["point"]), "dfs_price": price, "alt": alt,
-                            "sport": SPORTS[s], "game": game, "start": t,
+                            "line": float(point), "dfs_price": price, "alt": alt,
+                            "sport": SPORTS[g["key"]], "game": g["game"], "start": start, "at": saved["at"],
                         }
 
     # 4) match: DFS line that DK/FD price at THRESHOLD or lower
@@ -589,7 +562,10 @@ def main():
 
     for bk in DFS_BOOKS:
         write_list(bk, results.get(bk, []), stamp)
-    write_telegram(results.get("prizepicks", []))
+    et = now_et()
+    if os.environ.get("TELEGRAM") != "0" and (not AUTO or (et.hour in TG_HOURS and et.minute >= 25)):
+        # people act on these messages, so leave out anything not checked in the last few hours
+        write_telegram([r for r in results.get("prizepicks", []) if now.timestamp() - r["at"] <= FINAL_MIN * 60])
 
     print(f"\nCredits left: {credits_left}")
     if CI:
@@ -601,6 +577,161 @@ def main():
 
 
 # ---------- TOP 20 (ready to send) ----------
+# ---------- schedule ----------
+def run_window(now):
+    first = now.replace(hour=START_HOUR["weekend" if now.weekday() >= 5 else "weekday"], minute=0, second=0, microsecond=0)
+    return first, now.replace(hour=LAST_RUN[0], minute=LAST_RUN[1], second=0, microsecond=0)
+
+
+def in_window(now):
+    first, last = run_window(now)
+    return first <= now <= last + timedelta(minutes=20)
+
+
+def next_wait(now):
+    """Seconds until tonight's next half-hour run, or None if there isn't one coming up."""
+    first, last = run_window(now)
+    half = now.replace(minute=0, second=0, microsecond=0) + timedelta(minutes=30 if now.minute < 30 else 60)
+    slot = max(half, first)
+    if slot > last or slot - now > timedelta(minutes=31):
+        return None
+    return int((slot - now).total_seconds()) + 1
+
+
+# ---------- saved prices ----------
+def load_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+        if st.get("v") == 1:
+            return st
+    except (OSError, ValueError):
+        pass
+    return {"v": 1, "spend": {}, "games": {}}
+
+
+def save_state(st):
+    if not STATE_FILE:
+        return
+    with open(STATE_FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(st, f, separators=(",", ":"))
+    os.replace(STATE_FILE + ".tmp", STATE_FILE)
+
+
+def wanted_markets(have, sport_key):
+    """Prop markets worth paying for: offered by an app AND a sportsbook."""
+    main_only = sport_key.startswith(("basketball_", "americanfootball_"))
+    apps = {m for b in DFS_BOOKS for m in have.get(b, ())}
+    books = {m for b in SPORTSBOOKS for m in have.get(b, ())}
+    out = set()
+    for base in {base_market(m) for m in apps} & {base_market(m) for m in books}:
+        alt = base + "_alternate"
+        if main_only and base not in MAIN_STATS:
+            continue
+        if not GOBLIN_ONLY:
+            out |= {m for m in (base, alt) if m in apps | books}
+        elif alt in apps:
+            out.add(alt)
+            if alt not in books:      # the sportsbooks only have it as a standard line, so that's needed to compare
+                out.add(base)
+    return sorted(out)
+
+
+def max_age(sport, start, now, final):
+    """How old (minutes) a game's saved prices may get before they are bought again."""
+    if sport not in PP_SPORTS:
+        return OTHER_SPORTS_MIN
+    if et_date(start) > et_date(now):
+        return FINAL_MIN if final else OTHER_SPORTS_MIN
+    return SOON_MIN if start - now <= timedelta(hours=SOON_HOURS) else LATER_MIN
+
+
+def stale_markets(g, limit, now):
+    age = lambda m: (now.timestamp() - g["mk"][m]["at"]) / 60 if m in g["mk"] else float("inf")
+    return [m for m in g["list"] if age(m) >= limit]
+
+
+def refresh_prices(st, games, key, cap=None):
+    """Buys the prices that have gone stale, soonest games first, and stores them in st."""
+    now = datetime.now(timezone.utc)
+    et = now_et()
+    today = str(et.date())
+    st["spend"] = {today: st["spend"].get(today, 0)}
+    final = (et.hour, et.minute) >= (LAST_RUN[0], LAST_RUN[1] - 15)
+    all_books = ",".join(SPORTSBOOKS + list(DFS_BOOKS))
+    limit = float("inf")
+    if CI:
+        limit = DAILY_CREDITS - st["spend"][today]
+        if cap is not None:
+            limit = min(limit, cap)
+    used, skipped, bought, nearly_out = 0, 0, 0, False
+
+    def room(cost):
+        nonlocal nearly_out
+        try:
+            left = int(float(credits_left))
+        except (TypeError, ValueError):
+            left = float("inf")
+        nearly_out = nearly_out or cost > left
+        return used + cost <= limit and cost <= left
+
+    def spend(cost):
+        nonlocal used
+        used += cost
+        st["spend"][today] += cost
+
+    # soonest first, and the sports on the list before the others
+    games = sorted(games, key=lambda g: (SPORTS[g[0]] not in PP_SPORTS, g[2]))
+    for s, e, t in games:
+        sport = SPORTS[s]
+        g = st["games"].setdefault(e["id"], {"list": [], "listed": 0, "mk": {}})
+        g.update(key=s, game=f"{e['away_team']} @ {e['home_team']}", start=t.timestamp())
+        limit_age = max_age(sport, t, now, final)
+        due = stale_markets(g, limit_age, now)
+        list_age = (now.timestamp() - g["listed"]) / 60
+        # look at what's on offer (1 credit) when prices are due, or when nothing was posted last time
+        if (due or not g["list"]) and list_age >= (min(limit_age, LATER_MIN) if not g["list"] else LATER_MIN):
+            if not room(1):
+                skipped += 1
+                continue
+            info = get(f"/sports/{s}/events/{e['id']}/markets", key, bookmakers=all_books)
+            spend(1)
+            if info is not None:
+                g["list"] = wanted_markets({b["key"]: {m["key"] for m in b.get("markets", []) if is_player_market(m["key"])}
+                                            for b in info.get("bookmakers", [])}, s)
+                g["listed"] = now.timestamp()
+                g["mk"] = {m: v for m, v in g["mk"].items() if m in g["list"]}
+            due = stale_markets(g, limit_age, now)
+        if not due:
+            continue
+        if not room(len(due)):
+            skipped += 1
+            continue
+        data = get(f"/sports/{s}/events/{e['id']}/odds", key, bookmakers=all_books, markets=",".join(due), oddsFormat="american")
+        if data is None:
+            continue
+        got = {m: {"at": now.timestamp(), "b": {}} for m in due}     # a prop the app took down is cleared, not kept
+        paid = set()
+        for b in data.get("bookmakers", []):
+            for m in b.get("markets", []):
+                paid.add(m["key"])
+                if m["key"] in got:
+                    got[m["key"]]["b"][b["key"]] = [
+                        [o["description"], o["name"], o["point"], o["price"]] for o in m.get("outcomes", [])
+                        if o.get("description") and o.get("point") is not None and o.get("price") is not None]
+        spend(len(paid))
+        g["mk"].update(got)
+        bought += 1
+        print(f"  {sport}  {g['game']}: {len(due)} prop types")
+        save_state(st)
+    print(f"\nPriced {bought} of {len(games)} games, {used} credits this run, {st['spend'][today]} today.")
+    if skipped:
+        why = "Almost out of Odds API credits" if nearly_out else "Credit limit reached"
+        RUN["message"] = (f"{why}, so {skipped} game{'s were' if skipped != 1 else ' was'} not refreshed this time. "
+                          "Each line shows when it was last checked.")
+        print("  " + RUN["message"])
+
+
 US_TEAM_SPORTS = {"NBA", "WNBA", "NFL", "NHL", "MLB"}
 
 
@@ -664,6 +795,7 @@ def to_items(top):
         "line": fmt_line(r["line"]), "stat": r["market"], "goblin": bool(r["alt"]),
         "sport": r["sport"], "game": short_game(r["game"], r["sport"]), "when": et_time(r["start"]),
         "odds": fmt_odds(r["deep"]), "pct": f'{round(r["prob"] * 100)}%',
+        "checked": et_time(datetime.fromtimestamp(r["at"], timezone.utc)),
     } for i, r in enumerate(top, 1)]
 
 
@@ -707,11 +839,11 @@ def write_list(bk, rows, stamp):
     page = (TOP_TEMPLATE.replace("__TITLE__", html.escape(title))
             .replace("__APP__", html.escape(app))
             .replace("__BACK__", back).replace("__BACKTXT__", html.escape(back_txt))
-            .replace("__DAY__", html.escape(f"{day} · pulled {stamp} Eastern"))
+            .replace("__DAY__", html.escape(f"{day} · updated {stamp} Eastern"))
             .replace("__SAVE__", f'<a class="btn alt" href="{base}.png?v={int(time.time())}" download="{base.split("-")[0]}.png">Save as image</a>' if has_img else "")
             .replace("__TEXT__", json.dumps(text).replace("</", "<\\/"))
             .replace("__ROWS__", "".join(
-                f'<tr><td>{it["n"]}</td><td><b>{html.escape(it["player"])}</b><small>{html.escape(it["game"])} · {html.escape(it["when"])}</small></td>'
+                f'<tr><td>{it["n"]}</td><td><b>{html.escape(it["player"])}</b><small>{html.escape(it["game"])} · {html.escape(it["when"])} · checked {html.escape(it["checked"])}</small></td>'
                 f'<td class="p"><span class="s {it["side"].lower()}">{it["side"]} {html.escape(it["line"])}</span>{" <i>G</i>" if it["goblin"] else ""}<small>{html.escape(it["stat"])}</small></td>'
                 f'<td class="o">{html.escape(it["odds"])}<small>{it["pct"]}</small></td></tr>' for it in items) or empty))
     with open(os.path.join(OUT, f"{base}.html"), "w", encoding="utf-8") as f:
@@ -1035,6 +1167,7 @@ def build_html(app, rows, stamp, threshold):
             "sport": r["sport"],
             "game": r["game"],
             "t": int(r["start"].timestamp()),
+            "at": int(r["at"]),
             "books": {BOOK_LABEL.get(b, b): round(p) for b, p in r["books"].items()},
             "avg": round(r["deep"]),
             "prob": round(r["prob"], 4),
@@ -1248,7 +1381,7 @@ document.getElementById('title').innerHTML = esc(D.app) + ' locks<span>Lines the
 const thrPct = pct(implied(D.threshold));
 document.getElementById('summary').innerHTML = '<b>' + rows.length + ' lines</b> where the average of ' +
   D.books.length + ' sportsbooks is ' + fmtOdds(D.threshold) + ' or better (about ' + thrPct +
-  ' to hit). Games ' + esc(D.window) + ', pulled ' + esc(D.stamp) + '.';
+  ' to hit). Games ' + esc(D.window) + ', updated ' + esc(D.stamp) + '.';
 
 // controls
 const sports = [...new Set(rows.map(r => r.sport))].sort();
@@ -1358,7 +1491,7 @@ function rowHtml(r) {
     '<td class="player"><b>' + esc(r.player) + '</b><span class="game">' + esc(r.game) + '</span></td>' +
     '<td><div class="what"><span class="side ' + r.side + '">' + r.side + '</span><span class="ln">' + esc(r.line) + '</span>' + esc(r.market) + '</div>' +
       (tags.length ? '<div class="tags">' + tags.join('') + '</div>' : '') + '</td>' +
-    cells + '<td class="start">' + when(r.t) + '</td></tr>';
+    cells + '<td class="start">' + when(r.t) + '<br><small>checked ' + when(r.at) + '</small></td></tr>';
 }
 
 function draw() {
@@ -1455,13 +1588,14 @@ if __name__ == "__main__":
     if "--telegram-only" in sys.argv:
         telegram_only()
         sys.exit(0)
+    if "--in-window" in sys.argv:          # is it time for an automatic run?
+        print("true" if in_window(now_et()) else "false")
+        sys.exit(0)
+    if "--next-wait" in sys.argv:          # seconds until the next automatic run; blank = done for tonight
+        print(next_wait(now_et()) or "")
+        sys.exit(0)
+    # On GitHub an error stops the run here, which leaves the last good pages up
     try:
         main()
     except KeyboardInterrupt:
         print("\nStopped.")
-    except SystemExit as e:
-        if not CI:
-            raise
-        RUN["message"] = str(e.code) if e.code not in (None, 0) else ""
-        print(RUN["message"])
-        write_index()

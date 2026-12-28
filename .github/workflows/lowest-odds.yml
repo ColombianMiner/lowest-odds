@@ -1,9 +1,10 @@
 name: Lowest odds
 
 on:
-  # Hourly 5-10 pm Eastern runs are started by a Claude scheduled task that updates .run
-  # (GitHub's own timer started runs up to 12 hours late, so it's not used).
-  # Claude can start a run from chat by updating the .run file
+  # The first run of the evening is started by a Claude scheduled task that writes "scheduled <time>" to .run.
+  # After that each run waits for the next half hour and starts the following one (see the "next" job).
+  # GitHub's own timer started runs up to 12 hours late, so it's not used.
+  # Claude can also start a run from chat by updating .run with anything else.
   push:
     branches: [main]
     paths: [".run"]
@@ -14,49 +15,61 @@ on:
         default: "nba,nfl,ncaaf"
         required: false
       max_credits:
-        description: "Odds API credit limit per run (0 = no limit, full slate)"
+        description: "Odds API credit limit for this run (0 = just the daily limit)"
+        default: "0"
+        required: false
+      telegram:
+        description: "Post to Telegram? (0 = no)"
+        default: "1"
+        required: false
+      auto:
+        description: "Used by the half-hour schedule. Leave as is."
         default: "0"
         required: false
 
 permissions:
-  actions: read
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: lowest-odds
-  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    # one at a time, so a run always sees the prices the run before it saved
+    concurrency:
+      group: lowest-odds
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: read
     outputs:
       skip: ${{ steps.guard.outputs.skip }}
     steps:
-      - name: Skip a backup start if today's run already happened
-        id: guard
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          skip=false
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            since=$(date -u -d '90 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
-            n=$(gh api "repos/${{ github.repository }}/actions/runs?status=success&per_page=20" \
-                --jq "[.workflow_runs[] | select(.id != ${{ github.run_id }} and .updated_at > \"$since\")] | length")
-            [ "$n" -gt 0 ] && skip=true
-          fi
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
-          echo "skip=$skip"
       - uses: actions/checkout@v4
-        if: steps.guard.outputs.skip != 'true'
       - uses: actions/setup-python@v5
-        if: steps.guard.outputs.skip != 'true'
         with:
           python-version: "3.12"
+      - name: Is this an automatic run, and is it time for one?
+        id: guard
+        env:
+          AUTO_INPUT: ${{ inputs.auto }}
+        run: |
+          auto=0
+          if [ "$AUTO_INPUT" = "1" ]; then auto=1; fi
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && grep -q '^scheduled' .run; then auto=1; fi
+          skip=false
+          if [ "$auto" = "1" ] && [ "$(python lowest_odds.py --in-window)" != "true" ]; then skip=true; fi
+          echo "auto=$auto" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "auto=$auto skip=$skip"
       - name: Install image maker (for the Top 20 picture)
         if: steps.guard.outputs.skip != 'true'
         run: pip install --quiet pillow
+      - name: Get the prices saved by earlier runs
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: odds-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: odds-state-
       - name: Pull odds and build reports
         if: steps.guard.outputs.skip != 'true'
         env:
@@ -66,8 +79,17 @@ jobs:
           SPORTS: ${{ inputs.sports || 'nba,nfl,ncaaf' }}
           REQUIRE_NBA: "1"
           MAX_CREDITS: ${{ inputs.max_credits || '0' }}
+          AUTO: ${{ steps.guard.outputs.auto }}
+          TELEGRAM: ${{ inputs.telegram }}
+          STATE_FILE: state/prices.json
           LOWEST_ODDS_OUT: site
-        run: python lowest_odds.py
+        run: mkdir -p state && python lowest_odds.py
+      - name: Save the prices for the next run
+        if: always() && steps.guard.outputs.skip != 'true' && hashFiles('state/prices.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: odds-state-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/configure-pages@v5
         if: steps.guard.outputs.skip != 'true'
       - uses: actions/upload-pages-artifact@v3
@@ -79,9 +101,43 @@ jobs:
     needs: build
     if: needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: lowest-odds-publish
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
         uses: actions/deploy-pages@v4
+
+  # Waits for the next half hour, then starts the next run. Runs even if this one failed, so one bad pull
+  # doesn't end the night. Stops after the last run of the night.
+  next:
+    needs: [build, publish]
+    if: ${{ !cancelled() && needs.build.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait, then start the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          wait=$(python3 lowest_odds.py --next-wait)
+          if [ -z "$wait" ]; then echo "No more runs tonight."; exit 0; fi
+          # if an older run is already waiting, it will start the next one
+          older=$(for s in in_progress queued; do
+            gh api "repos/$REPO/actions/workflows/lowest-odds.yml/runs?status=$s&per_page=30" --jq ".workflow_runs[] | select(.id < $GITHUB_RUN_ID) | .id"
+          done)
+          if [ -n "$older" ]; then echo "Run $older will start the next one."; exit 0; fi
+          echo "Next run in $((wait / 60)) minutes."
+          sleep "$wait"
+          gh workflow run lowest-odds.yml -R "$REPO" --ref main -f auto=1
