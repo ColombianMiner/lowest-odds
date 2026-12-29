@@ -19,8 +19,8 @@ on:
         default: "0"
         required: false
       telegram:
-        description: "Post to Telegram? (0 = no)"
-        default: "1"
+        description: "Post to Telegram? (1 = yes. Scheduled runs never post.)"
+        default: "0"
         required: false
       auto:
         description: "Used by the half-hour schedule. Leave as is."

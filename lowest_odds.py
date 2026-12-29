@@ -66,7 +66,6 @@ MAIN_STATS = {              # basketball and football: the only stats bought (Ca
 # When the link updates by itself (Eastern): every half hour from this hour through LAST_RUN
 START_HOUR = {"weekday": 18, "weekend": 15}
 LAST_RUN = (22, 30)
-TG_HOURS = {19, 20, 21, 22}  # automatic runs post to Telegram only at half past these hours
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -562,8 +561,8 @@ def main():
 
     for bk in DFS_BOOKS:
         write_list(bk, results.get(bk, []), stamp)
-    et = now_et()
-    if os.environ.get("TELEGRAM") != "0" and (not AUTO or (et.hour in TG_HOURS and et.minute >= 25)):
+    # Telegram is off (Cam, Dec 29 2026): scheduled runs never post, and a run started by hand only does if asked to
+    if os.environ.get("TELEGRAM") == "1" and not AUTO:
         # people act on these messages, so leave out anything not checked in the last few hours
         write_telegram([r for r in results.get("prizepicks", []) if now.timestamp() - r["at"] <= FINAL_MIN * 60])
 
