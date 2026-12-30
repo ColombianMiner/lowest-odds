@@ -50,13 +50,14 @@ TG_MAX_GAMES = 10           # ...from at most this many games
 # ---------- credit saver ----------
 # The Odds API charges 1 credit per prop type per game, so each run only buys what has gone stale
 # and keeps the rest from earlier runs (saved in STATE_FILE).
-DAILY_CREDITS = 950         # never spend more than this in one day (Eastern)
+DAILY_CREDITS = 950         # never spend more than this in one day (runs after midnight count toward the night before)
 GOBLIN_ONLY = True          # skip standard lines: in the Dec 2026 review none was anywhere near -500 (best was -200)
 SOON_HOURS = 1.5            # a game is "soon" when it starts within this many hours
 SOON_MIN = 25               # soon: re-checked every run (minutes)
 LATER_MIN = 85              # later tonight: re-checked every hour and a half
-FINAL_MIN = 180             # last run of the night: tomorrow's games are re-checked if older than this
-OTHER_SPORTS_MIN = 12 * 60  # tomorrow's games until the last run, and college football: once a day
+LATE_MIN = 55               # from LATE_FROM on: tomorrow's games are re-checked every hour
+OTHER_SPORTS_MIN = 12 * 60  # tomorrow's games before LATE_FROM, and college football: once a day
+TG_MAX_AGE_MIN = 180        # Telegram: leave out anything checked longer ago than this
 MAIN_STATS = {              # basketball and football: the only stats bought (Cam doesn't want the less common ones)
     "player_points", "player_rebounds", "player_assists", "player_points_rebounds_assists",
     "player_points_rebounds", "player_points_assists", "player_rebounds_assists",
@@ -65,7 +66,9 @@ MAIN_STATS = {              # basketball and football: the only stats bought (Ca
 }
 # When the link updates by itself (Eastern): every half hour from this hour through LAST_RUN
 START_HOUR = {"weekday": 18, "weekend": 15}
-LAST_RUN = (22, 30)
+LAST_RUN = (1, 0)           # 1 am, so the night runs past midnight
+LATE_FROM = (22, 30)        # most of tonight's games have started by now, so tomorrow's get re-checked
+NIGHT_ENDS = 5              # before this hour it still counts as the night before
 SPORTS = {                  # Odds API sport key -> short label
     "baseball_mlb": "MLB",
     "basketball_nba": "NBA",
@@ -353,7 +356,7 @@ a:focus-visible{outline:2px solid var(--turf);outline-offset:2px}
 </style></head><body><main>
 <h1>PrizePicks lowest odds</h1><p class="when">Last run __STAMP__ (Eastern)</p>
 __MSG____LINKS__
-<p class="small">Updates by itself every half hour until 10:30 pm Eastern, starting at 6 pm on weekdays and 3 pm on weekends.
+<p class="small">Updates by itself every half hour until 1 am Eastern, starting at 6 pm on weekdays and 3 pm on weekends.
 </p>
 </main></body></html>"""
 
@@ -407,9 +410,13 @@ def main():
 
     st = load_state()
     now = datetime.now(timezone.utc)
-    cutoff = (now_et().replace(hour=0, minute=0, second=0, microsecond=0)
+    night = night_start(now_et())
+    cutoff = (night.replace(hour=0, minute=0, second=0, microsecond=0)
               + timedelta(days=DAYS_AHEAD + 1)).astimezone(timezone.utc)
-    RUN["window"] = "today and tomorrow" if DAYS_AHEAD == 1 else ("today" if DAYS_AHEAD == 0 else f"the next {DAYS_AHEAD + 1} days")
+    if DAYS_AHEAD == 1 and night.date() < now_et().date():
+        RUN["window"] = "today"       # past midnight, "tomorrow" has become today
+    else:
+        RUN["window"] = "today and tomorrow" if DAYS_AHEAD == 1 else ("today" if DAYS_AHEAD == 0 else f"the next {DAYS_AHEAD + 1} days")
     try:
         sports = gather(st, key, now, cutoff)
     except OutOfCredits:
@@ -564,7 +571,7 @@ def main():
     # Telegram is off (Cam, Dec 29 2026): scheduled runs never post, and a run started by hand only does if asked to
     if os.environ.get("TELEGRAM") == "1" and not AUTO:
         # people act on these messages, so leave out anything not checked in the last few hours
-        write_telegram([r for r in results.get("prizepicks", []) if now.timestamp() - r["at"] <= FINAL_MIN * 60])
+        write_telegram([r for r in results.get("prizepicks", []) if now.timestamp() - r["at"] <= TG_MAX_AGE_MIN * 60])
 
     print(f"\nCredits left: {credits_left}")
     if CI:
@@ -577,9 +584,20 @@ def main():
 
 # ---------- TOP 20 (ready to send) ----------
 # ---------- schedule ----------
+def night_start(now):
+    """A time on the day tonight began: 12:30 am Wednesday is still Tuesday night."""
+    return now - timedelta(hours=NIGHT_ENDS)
+
+
+def on_night(now, hour, minute):
+    """That clock time tonight; hours before NIGHT_ENDS fall after midnight."""
+    t = night_start(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return t + timedelta(days=1) if hour < NIGHT_ENDS else t
+
+
 def run_window(now):
-    first = now.replace(hour=START_HOUR["weekend" if now.weekday() >= 5 else "weekday"], minute=0, second=0, microsecond=0)
-    return first, now.replace(hour=LAST_RUN[0], minute=LAST_RUN[1], second=0, microsecond=0)
+    first = START_HOUR["weekend" if night_start(now).weekday() >= 5 else "weekday"]
+    return on_night(now, first, 0), on_night(now, *LAST_RUN)
 
 
 def in_window(now):
@@ -636,13 +654,15 @@ def wanted_markets(have, sport_key):
     return sorted(out)
 
 
-def max_age(sport, start, now, final):
+def max_age(sport, start, now, late):
     """How old (minutes) a game's saved prices may get before they are bought again."""
     if sport not in PP_SPORTS:
         return OTHER_SPORTS_MIN
-    if et_date(start) > et_date(now):
-        return FINAL_MIN if final else OTHER_SPORTS_MIN
-    return SOON_MIN if start - now <= timedelta(hours=SOON_HOURS) else LATER_MIN
+    if start - now <= timedelta(hours=SOON_HOURS):
+        return SOON_MIN
+    if et_date(start) > et_date(night_start(now)):
+        return LATE_MIN if late else OTHER_SPORTS_MIN
+    return LATER_MIN
 
 
 def stale_markets(g, limit, now):
@@ -654,9 +674,9 @@ def refresh_prices(st, games, key, cap=None):
     """Buys the prices that have gone stale, soonest games first, and stores them in st."""
     now = datetime.now(timezone.utc)
     et = now_et()
-    today = str(et.date())
+    today = str(night_start(et).date())
     st["spend"] = {today: st["spend"].get(today, 0)}
-    final = (et.hour, et.minute) >= (LAST_RUN[0], LAST_RUN[1] - 15)
+    late = et >= on_night(et, *LATE_FROM) - timedelta(minutes=15)
     all_books = ",".join(SPORTSBOOKS + list(DFS_BOOKS))
     limit = float("inf")
     if CI:
@@ -685,7 +705,7 @@ def refresh_prices(st, games, key, cap=None):
         sport = SPORTS[s]
         g = st["games"].setdefault(e["id"], {"list": [], "listed": 0, "mk": {}})
         g.update(key=s, game=f"{e['away_team']} @ {e['home_team']}", start=t.timestamp())
-        limit_age = max_age(sport, t, now, final)
+        limit_age = max_age(sport, t, now, late)
         due = stale_markets(g, limit_age, now)
         list_age = (now.timestamp() - g["listed"]) / 60
         # look at what's on offer (1 credit) when prices are due, or when nothing was posted last time

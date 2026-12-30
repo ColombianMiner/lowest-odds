@@ -5,19 +5,19 @@ Finds player props that PrizePicks and Pick6 offer where the major sportsbooks
 average -500 or better.
 
 ## When it updates
-Every half hour until 10:30 pm Eastern, starting at 6 pm on weekdays and 3 pm on weekends.
+Every half hour until 1 am Eastern, starting at 6 pm on weekdays and 3 pm on weekends.
 A Claude scheduled task starts the first run; each run then starts the next one.
 
 To save Odds API credits, a run only buys prices that have gone stale:
 - games starting within 90 minutes: every run
 - games later tonight: every 90 minutes
-- tomorrow's games: once when they first show up, and again in the last run of the night
+- tomorrow's games: once when they first show up, then every hour from 10:30 pm on
 - college football: once a day
 
 Only goblin lines for the main stats are priced (points, rebounds, assists and their combos; passing,
 rushing and receiving yards, attempts, completions and receptions). The list is `MAIN_STATS`.
 
-It never spends more than 950 credits a day (`DAILY_CREDITS` in `lowest_odds.py`).
+It never spends more than 950 credits a day (`DAILY_CREDITS` in `lowest_odds.py`). Runs after midnight count toward the night before.
 Each line on the page shows when its price was last checked.
 
 ## Run it from your phone
